@@ -13,7 +13,7 @@ A film takes one of two forms, and by default the exporter makes both and keeps 
 
 ## Install
 
-Python 3.11 or newer, and `ffmpeg` on your `PATH` (for the video form):
+Python 3.13 or newer (ManimGX needs it), and `ffmpeg` on your `PATH` (for the video form):
 
 ```bash
 pip install "cmv-manimgx @ git+https://github.com/samyung0/cmv-manim#subdirectory=manimgx"
