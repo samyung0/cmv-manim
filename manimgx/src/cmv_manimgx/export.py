@@ -18,7 +18,7 @@ native rebuild. A values object's stops (`interactive(tracker, values=…)`) are
 section ends (`Film.section` and `Film.close`, patched too): the section's last frame again per
 value, written as STOP messages.
 
-Both forms' headers carry the film's chapters and captions; a video film carries its sound after
+Both forms' headers carry the film's slides and captions; a video film carries its sound after
 its chunks (cmv.py).
 """
 
@@ -593,24 +593,14 @@ class Exporter:
     def drain(self):
         return self.real.drain() if self.real else b""
 
-    def chapters(self) -> list[list]:
-        """The film's chapters, [start, end, title] (seconds), as its player names them: its
-        sections if it has several, else its plays by the line that played them."""
+    def slides(self) -> list[list]:
+        """The film's slides, [start, end, title] (seconds): its sections if it has several,
+        else none (a page steps through them, stopping at each one's end)."""
+        if len(self.sections) < 2:
+            return []
         duration = self.frames / S.fps
-        if len(self.sections) > 1:
-            ends = [s["start"] for s in self.sections[1:]] + [duration]
-            return [[s["start"], end, s["name"]] for s, end in zip(self.sections, ends)]
-        files = {p["where"][0] for p in self.plays if p.get("where")}
-
-        def title(p):
-            if not p.get("where"):
-                return f"Play {p['index'] + 1}"
-            file, line = p["where"]
-            if len(files) > 1:
-                return f"{Path(file).name}:{line}"
-            return f"Line {line}"
-
-        return [[p["start"], p["end"], title(p)] for p in self.plays]
+        ends = [s["start"] for s in self.sections[1:]] + [duration]
+        return [[s["start"], end, s["name"]] for s, end in zip(self.sections, ends)]
 
 
 # the scene being exported: its stops are drawn from its camera and mobjects
@@ -647,7 +637,11 @@ def render_stops(film) -> None:
             handles.append(handle_at(s["handle"]))
         tracker.set_value(was)
         update()
-        entry["handles"], entry["at"] = handles, frame / S.fps
+        entry["handles"], entry["at"], entry["value"] = (
+            handles,
+            frame / S.fps,
+            float(was),
+        )
     ex.note(json.dumps({"objects": OBJECTS}))
 
 
@@ -802,7 +796,7 @@ def export(
         ex = EXPORTERS[-1]
         forms, video_s = {}, None
         notes = {
-            "chapters": ex.chapters(),
+            "slides": ex.slides(),
             "captions": [[c["start"], c["end"], c["text"]] for c in ex.captions],
         }
         if S.form in ("drawn", "auto"):

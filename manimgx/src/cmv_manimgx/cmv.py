@@ -26,8 +26,7 @@ Header JSON: "cmv" (this format's version, 1), "form", "width", "height", "fps",
 that draws it and its take format's version).
 
 Both forms' headers may say what a page draws beside the film (a drawn film's notes say it
-too): "chapters", its slides, [[start, end, title], …] in seconds (its sections if it has
-several, else its plays by the line that played them, as ManimGX's player names them), and
+too): "slides", [[start, end, title], …] in seconds (its sections, if it has several), and
 "captions", [[start, end, text], …]. A video film with sound has "sound": {"offset", "bytes",
 "type": "audio/aac"}: its soundtrack as AAC in ADTS frames, `bytes` long, `offset` bytes from
 the first chunk's start (just after the last chunk; the file ends with it). A drawn film's sound
@@ -67,8 +66,8 @@ value. STOP is one: its object's id u32, the stop's index u32, the frame it stan
 a FRAME's fields after its repeat count, coded alone (view: coding u8, always ALONE, and ints;
 records likewise; cameras as a FRAME's). It is no frame's base, nor is any frame its. The OWNERS
 before it name its records. The objects' note, written again after them, gives each values
-object its "values", "handles" ([x, y, z] per stop: where its viewer grabs it) and "at" (the
-time of the frame they stand for, seconds).
+object its "values", "handles" ([x, y, z] per stop: where its viewer grabs it), "at" (the
+time of the frame they stand for, seconds) and "value" (the tracker's value in that frame).
 
 Points in the objects' note are in scene units, [x, y, z]: "pivot", "target", "along" (a
 polyline), "handles"; "within" is a rectangle [x0, y0, x1, y1]; "snap" is in scene units, "step"
@@ -539,7 +538,7 @@ def validate(data: bytes) -> dict:
         end += sound["bytes"]
     if body + end != len(data) or frame != meta["frames"]:
         raise Invalid("the chunks don't add up to the film")
-    for key in ("chapters", "captions"):
+    for key in ("slides", "captions"):
         rows = meta.get(key, [])
         if not isinstance(rows, list) or not all(
             isinstance(r, list)
