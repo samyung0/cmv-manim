@@ -517,7 +517,7 @@ class Exporter:
         self.frames += repeat
 
     def note(self, json_text):
-        self.roll()
+        # (no roll: a note at the film's end stays in its last chunk, with frames)
         if self.real:
             self.real.note(json_text)
         self.out.u8(cmv.NOTE)
@@ -525,7 +525,6 @@ class Exporter:
         self.raw["notes"] += len(json_text)
 
     def sound(self, file):
-        self.roll()
         if self.real:
             self.real.sound(file)
         self.out.u8(cmv.SOUND)
