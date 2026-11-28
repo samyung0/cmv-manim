@@ -8,11 +8,19 @@ player, every frame as H.264.
     form="drawn"   the drawn form
     form="video"   the video form
     form="auto"    both, and the smaller is kept
+
+A scene with interactive objects (`interactive`) is exported drawn: a video can't be posed. Each
+tagged object's records carry its id in their flags' top 16 bits from the feeder (a record the
+player never reads there), lifted out here into OWNERS (cmv.py) before anything is written. This
+patches ManimGX 0.1.1's feeder at run time (`make_record`, as for bases): the published wheel
+can't be changed without a native rebuild.
 """
 
 import importlib.metadata
 import importlib.util
+import json
 import os
+import struct
 import sys
 import tempfile
 import time
@@ -30,6 +38,7 @@ from manimgx.rendering import feed
 from manimgx.rendering import film as film_module
 
 from . import cmv
+from .interactive import OBJECTS, TAG
 
 
 @dataclass
@@ -66,12 +75,41 @@ CUR = {"id": None, "roles": Counter(), "lattice": None}
 o_make, o_mesh = feed.Feeder.make_record, feed.Feeder.mesh
 
 
+OWNER = 48  # a record's flags from this bit: its interactive object's id (0: none)
+OWNED = np.uint64(0xFFFF << OWNER)
+
+
 def make_record(self, mob, *a, **k):
     CUR["id"], CUR["roles"] = id(mob), Counter()
     try:
-        return o_make(self, mob, *a, **k)
+        made = o_make(self, mob, *a, **k)
     finally:
         CUR["id"] = None
+    tag = mob.__dict__.get(TAG)
+    if made is None or not tag:
+        return made
+    record, keys = made
+    flags = struct.unpack_from("<Q", record, 56)[0] | tag << OWNER
+    return record[:56] + struct.pack("<Q", flags) + record[64:], keys
+
+
+def owners(records: bytes) -> tuple[bytes, list[tuple[int, int, int]]]:
+    """Records without their objects' ids, and the runs of them each object makes (first record,
+    records, object)."""
+    R = np.frombuffer(records, np.uint8).reshape(-1, cmv.RECORD_BYTES)
+    flags = R[:, 56:64].copy().view("<u8")[:, 0]
+    ids = (flags >> np.uint64(OWNER)).astype(np.int64)
+    if not ids.any():
+        return records, []
+    R = R.copy()
+    R[:, 56:64] = (flags & ~OWNED).view(np.uint8).reshape(-1, 8)
+    edges = np.flatnonzero(np.diff(ids, prepend=0, append=0))
+    runs = [
+        (int(a), int(b - a), int(ids[a]))
+        for a, b in zip(edges[:-1], edges[1:])
+        if ids[a]
+    ]
+    return R.tobytes(), runs
 
 
 def mesh(self, shape, topology, uvs, steps=0):
@@ -145,6 +183,8 @@ class Exporter:
         self.videos: dict[tuple, Video] = {}
         self.video_list: list[Video] = []
         self.encode_s = 0.0
+        self.runs: list = []  # the interactive objects' records in the last frame
+        self.noted = 0  # interactive objects the film's notes list
 
     # ── helpers ──
     def id(self, key: int) -> int:
@@ -441,6 +481,20 @@ class Exporter:
     @timed
     def frame(self, view, records, repeat=1, cameras=()):
         self.roll()
+        records, runs = owners(records)
+        cameras = [(c[0], c[1], c[2], c[3], owners(c[4])[0]) for c in cameras]
+        if len(OBJECTS) > self.noted:
+            self.noted = len(OBJECTS)
+            self.note(json.dumps({"objects": OBJECTS}))
+        if runs != self.runs or (runs and self.frames == self.chunk_first):
+            start = len(self.out.parts)
+            self.out.u8(cmv.OWNERS)
+            self.out.u32(len(runs))
+            for run in runs:
+                for x in run:
+                    self.out.u32(x)
+            self.raw["owners"] += sum(len(p) for p in self.out.parts[start:])
+            self.runs = runs
         if self.real:
             self.real.frame(view, records, repeat, list(cameras))
         self.out.u8(cmv.FRAME)
@@ -586,6 +640,7 @@ def export(
     )
     feed.Feeder.make_record, feed.Feeder.mesh = make_record, mesh
     film_module._engine = Shim()
+    OBJECTS.clear()
 
     src, out_path = Path(scene).resolve(), Path(out).resolve()
     with tempfile.TemporaryDirectory() as tmp:
@@ -597,6 +652,10 @@ def export(
         render_s = time.perf_counter() - t0
         ex = EXPORTERS[-1]
         forms, video_s = {}, None
+        if OBJECTS and S.form == "video":
+            raise ValueError(
+                "a scene with interactive objects is exported drawn: a video can't be posed"
+            )
         if S.form in ("drawn", "auto"):
             engine = {
                 "name": "manimgx",
@@ -617,7 +676,7 @@ def export(
                 ),
                 ex.chunks,
             )
-        if S.form in ("video", "auto"):
+        if S.form == "video" or (S.form == "auto" and not OBJECTS):
             t1 = time.perf_counter()
             tracks = [{"width": S.width, "height": S.height, "alpha": False}]
             forms["video"] = film(

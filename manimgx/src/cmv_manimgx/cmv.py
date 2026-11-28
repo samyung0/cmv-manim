@@ -44,6 +44,14 @@ are stored losslessly: float32 bit patterns made order-preserving integers, minu
 frame's. Surfaces are stored as their sample grids and refined again by the reader, exactly as
 ManimGX's feeder refines them. A VIDEO_FRAME message stands where an image upload would be and
 names its track and frame; the pixels are in the same chunk's video part.
+
+Interactive objects (drawn form only): objects the scene tagged (`interactive`) that a viewer may
+move, turn or scale while the film is paused. A NOTE {"objects": [{"id", "label", "move",
+"rotate", "scale"}, …]} lists them (again, whole, when one is added). OWNERS names the records
+that make each in the frames after it, until the next OWNERS: runs count u32, then per run its
+first record u32, its records u32 and its object's id u32. It is written before a frame whose
+runs differ from the frame before's, and before the first frame of every chunk that has any, so
+a chunk reads on its own. A film without interactive objects has neither.
 """
 
 import json
@@ -70,7 +78,8 @@ MAGIC = b"CMV0"
     ENVIRONMENT,
     VIDEO_FRAME,
     END,
-) = range(1, 14)
+    OWNERS,
+) = range(1, 15)
 # codings
 ALONE, FIRST, SECOND, TAIL, RAW = range(5)
 
