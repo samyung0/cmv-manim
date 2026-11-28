@@ -40,6 +40,72 @@ Check a film before uploading it, with the same structure check the server runs:
 cmv-manimgx validate my-scene.cmv
 ```
 
+## Slides, captions and sound
+
+A page plays a film with its own controls, so the film says what they show. The exporter takes
+them from the scene, as ManimGX makes them:
+
+- **slides**: the scene's sections (`self.next_section("Title")`), when it has more than one. Capy
+  steps through them, stopping at the end of each.
+- **captions**: `self.add_subcaption("Text", duration=2)`.
+- **sound**: `self.add_sound("chime.wav")` (and ManimGX's speech). A video film carries it as
+  AAC; a drawn film, as ManimGX's player is given it.
+
+```python
+class Lesson(Scene):
+    def construct(self):
+        self.next_section("A circle")
+        self.add_subcaption("First, a circle.", duration=2)
+        self.add_sound("chime.wav")
+        self.play(Create(Circle()))
+        self.next_section("A square")
+        self.add_subcaption("Then a square.", duration=2)
+        self.play(Create(Square()))
+```
+
+In the file they are the header's `"slides"` and `"captions"`, each a list of `[start, end,
+text]` rows in seconds, and a video film's `"sound"`: `{"offset", "bytes", "type": "audio/aac"}`,
+its soundtrack after its last chunk (`src/cmv_manimgx/cmv.py` has the details).
+
+## Interactive objects
+
+`interactive(mobject, …)` lets the film's viewer hold an object while the film is paused: drag
+it, turn it or scale it. It only tags the mobject (with its whole family, as one object): the
+scene stays plain Manim code and renders as before without the exporter. A film with interactive
+objects is exported drawn, unless `--form video` is asked for (a video's objects only play).
+
+```python
+from cmv_manimgx import interactive
+
+class Target(Scene):
+    def construct(self):
+        ring = Circle(radius=0.3, color=GREEN).shift(RIGHT * 2)
+        dot = Dot(LEFT * 3, color=YELLOW)
+        interactive(dot, target=ring, tolerance=0.25, label="Put the dot in the ring")
+        self.play(Create(ring), FadeIn(dot))
+```
+
+`interactive(mob, move=True, rotate=False, scale=False, label="", *, …)`, in scene units:
+
+| Keyword | What it does |
+| --- | --- |
+| `move`, `rotate`, `scale` | What the viewer may do to it: drag, turn, scale (by default, drag only). |
+| `label` | What the page calls it (at most 200 characters), e.g. "Drag the dot". |
+| `along=curve` | It moves only along this VMobject (sampled as a polyline). |
+| `within=axes` | It stays within a rectangle: a mobject's box, or `(x0, y0, x1, y1)`. |
+| `snap=1` | Its moves snap to a grid of this step. |
+| `step=15` | Its turns snap to steps of this many degrees. |
+| `pivot=point` | It turns and scales about this point, not its centre. |
+| `followers=[mob, …]` | These take its pose rigidly (grabbing one grabs it); they must not be in its family. |
+| `target=ring, tolerance=0.25` | Where the viewer should put it (a point, or a mobject's centre) and how near counts. One needs the other. |
+| `values=[1, 2, 3], handle=…` | A value dragged between stops: `mob` is a `ValueTracker`, and the exporter draws the section's last frame again for each value (the tracker set to it, the updaters run). `handle` is where the viewer grabs it at each stop: a point, a mobject (its centre) or a function returning a point. Not with `move`, `rotate` or `scale`. |
+
+```python
+width = ValueTracker(2)
+box = always_redraw(lambda: Rectangle(width=width.get_value(), height=1))
+interactive(width, values=[1, 2, 3, 4], handle=lambda: box.get_right(), label="Drag the edge")
+```
+
 Files written for ManimGL (`from manimlib import *`, such as 3Blue1Brown's) don't run on ManimGX.
 
 The file format is described in `src/cmv_manimgx/cmv.py`.
