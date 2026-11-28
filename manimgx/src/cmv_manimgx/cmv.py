@@ -10,7 +10,7 @@ A film takes one of two forms, chosen per scene when it is exported (header "for
 
 File layout (little-endian), the same for both forms:
 
-    "CMV0" | header length u32 | header JSON | chunk index | chunk 0 | chunk 1 | …
+    "CMV0" | header length u32 | header JSON | chunk index | chunk 0 | chunk 1 | … | sound
     chunk index: per chunk, offset u64, draw bytes u32, video bytes u32, first frame u32, frames u32
     chunk:       one second of film, everything that second needs:
                    draw part   one zstd frame of messages (drawn form only; 0 bytes in video form)
@@ -24,6 +24,14 @@ Header JSON: "cmv" (this format's version, 1), "form", "width", "height", "fps",
 "chunks", "tracks" (per video track: width, height, alpha), "scene"; a drawn film also has "q"
 (the quantization steps) and "engine" ({"name": "manimgx", "version", "take"}: the ManimGX player
 that draws it and its take format's version).
+
+Both forms' headers may say what a page draws beside the film (a drawn film's notes say it
+too): "chapters", its slides, [[start, end, title], …] in seconds (its sections if it has
+several, else its plays by the line that played them, as ManimGX's player names them), and
+"captions", [[start, end, text], …]. A video film with sound has "sound": {"offset", "bytes",
+"type": "audio/aac"}: its soundtrack as AAC in ADTS frames, `bytes` long, `offset` bytes from
+the first chunk's start (just after the last chunk; the file ends with it). A drawn film's sound
+is in its draw messages (SOUND).
 
 A player can fetch any chunk by its byte range and play from there (drawn form: from the chunk
 before it, since arrays are coded against the previous second's).
@@ -52,6 +60,20 @@ that make each in the frames after it, until the next OWNERS: runs count u32, th
 first record u32, its records u32 and its object's id u32. It is written before a frame whose
 runs differ from the frame before's, and before the first frame of every chunk that has any, so
 a chunk reads on its own. A film without interactive objects has neither.
+
+A values object (`interactive(tracker, values=[…], handle=…)`) is dragged between stops: frames
+outside the film's time, the frame its section ended on drawn again with the tracker at each
+value. STOP is one: its object's id u32, the stop's index u32, the frame it stands for u32, then
+a FRAME's fields after its repeat count, coded alone (view: coding u8, always ALONE, and ints;
+records likewise; cameras as a FRAME's). It is no frame's base, nor is any frame its. The OWNERS
+before it name its records. The objects' note, written again after them, gives each values
+object its "values", "handles" ([x, y, z] per stop: where its viewer grabs it) and "at" (the
+time of the frame they stand for, seconds).
+
+Points in the objects' note are in scene units, [x, y, z]: "pivot", "target", "along" (a
+polyline), "handles"; "within" is a rectangle [x0, y0, x1, y1]; "snap" is in scene units, "step"
+in degrees, "tolerance" a distance in scene units; "followers" are object ids, each of whose
+objects "follows" its leader.
 """
 
 import json
@@ -79,7 +101,8 @@ MAGIC = b"CMV0"
     VIDEO_FRAME,
     END,
     OWNERS,
-) = range(1, 15)
+    STOP,
+) = range(1, 16)
 # codings
 ALONE, FIRST, SECOND, TAIL, RAW = range(5)
 
@@ -501,8 +524,33 @@ def validate(data: bytes) -> dict:
         elif form == "video":
             raise Invalid(f"chunk {i} has no video")
         at, frame = at + draw + video, frame + frames
-    if body + at != len(data) or frame != meta["frames"]:
+    sound = meta.get("sound")
+    end = at
+    if sound is not None:
+        if not (
+            form == "video"
+            and isinstance(sound, dict)
+            and sound.get("type") == "audio/aac"
+            and sound.get("offset") == at
+            and isinstance(sound.get("bytes"), int)
+            and sound["bytes"] > 0
+        ):
+            raise Invalid("a video film's sound follows its last chunk")
+        end += sound["bytes"]
+    if body + end != len(data) or frame != meta["frames"]:
         raise Invalid("the chunks don't add up to the film")
+    for key in ("chapters", "captions"):
+        rows = meta.get(key, [])
+        if not isinstance(rows, list) or not all(
+            isinstance(r, list)
+            and len(r) == 3
+            and all(
+                isinstance(x, (int, float)) and not isinstance(x, bool) for x in r[:2]
+            )
+            and isinstance(r[2], str)
+            for r in rows
+        ):
+            raise Invalid(f"the {key} are not [start, end, text] rows")
     return meta
 
 

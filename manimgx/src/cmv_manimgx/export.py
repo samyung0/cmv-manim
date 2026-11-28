@@ -9,11 +9,17 @@ player, every frame as H.264.
     form="video"   the video form
     form="auto"    both, and the smaller is kept
 
-A scene with interactive objects (`interactive`) is exported drawn: a video can't be posed. Each
-tagged object's records carry its id in their flags' top 16 bits from the feeder (a record the
-player never reads there), lifted out here into OWNERS (cmv.py) before anything is written. This
-patches ManimGX 0.1.1's feeder at run time (`make_record`, as for bases): the published wheel
-can't be changed without a native rebuild.
+A scene with interactive objects (`interactive`) is exported drawn unless the video form is
+asked for (a video can't be posed: its objects are only played). Each tagged object's records
+carry its id in their flags' top 16 bits from the feeder (a record the player never reads there),
+lifted out here into OWNERS (cmv.py) before anything is written. This patches ManimGX 0.1.1's
+feeder at run time (`make_record`, as for bases): the published wheel can't be changed without a
+native rebuild. A values object's stops (`interactive(tracker, values=…)`) are rendered as its
+section ends (`Film.section` and `Film.close`, patched too): the section's last frame again per
+value, written as STOP messages.
+
+Both forms' headers carry the film's chapters and captions; a video film carries its sound after
+its chunks (cmv.py).
 """
 
 import importlib.metadata
@@ -21,6 +27,7 @@ import importlib.util
 import json
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -38,7 +45,7 @@ from manimgx.rendering import feed
 from manimgx.rendering import film as film_module
 
 from . import cmv
-from .interactive import OBJECTS, TAG
+from .interactive import OBJECTS, STOPS, TAG, handle_at
 
 
 @dataclass
@@ -185,6 +192,11 @@ class Exporter:
         self.encode_s = 0.0
         self.runs: list = []  # the interactive objects' records in the last frame
         self.noted = 0  # interactive objects the film's notes list
+        # what the director's notes say of the film, for the header (as the player reads them)
+        self.plays: list[dict] = []
+        self.sections: list[dict] = []
+        self.captions: list[dict] = []
+        self.sound_file: bytes | None = None
 
     # ── helpers ──
     def id(self, key: int) -> int:
@@ -478,11 +490,8 @@ class Exporter:
         self.raw[part] += sum(len(p) for p in self.out.parts[start:])
         return q
 
-    @timed
-    def frame(self, view, records, repeat=1, cameras=()):
-        self.roll()
-        records, runs = owners(records)
-        cameras = [(c[0], c[1], c[2], c[3], owners(c[4])[0]) for c in cameras]
+    def own(self, runs):
+        """OWNERS before a frame whose runs differ from the last's, or the first of a chunk."""
         if len(OBJECTS) > self.noted:
             self.noted = len(OBJECTS)
             self.note(json.dumps({"objects": OBJECTS}))
@@ -495,6 +504,38 @@ class Exporter:
                     self.out.u32(x)
             self.raw["owners"] += sum(len(p) for p in self.out.parts[start:])
             self.runs = runs
+
+    def cameras(self, cameras):
+        self.out.u32(len(cameras))
+        for cid, w, h, cview, crecords in cameras:
+            for x in (cid, w, h):
+                self.out.u32(x)
+            self.out.bytes_(cview)
+            self.records(crecords, "records")
+
+    @timed
+    def stop(self, object, index, frame, view, records, cameras=()):
+        """Frame `frame` with object `object` at its stop `index`: coded alone (no frame is its
+        base, nor it any frame's). The real take has no stops."""
+        records, runs = owners(records)
+        cameras = [(c[0], c[1], c[2], c[3], owners(c[4])[0]) for c in cameras]
+        self.own(runs)
+        self.out.u8(cmv.STOP)
+        for x in (object, index, frame):
+            self.out.u32(x)
+        start = len(self.out.parts)
+        self.out.u8(cmv.ALONE)
+        cmv.put_ints(self.out, cmv.ordered(np.frombuffer(view, "<f4").copy())[None])
+        self.raw["stops"] += sum(len(p) for p in self.out.parts[start:])
+        self.records(records, "stops")
+        self.cameras(cameras)
+
+    @timed
+    def frame(self, view, records, repeat=1, cameras=()):
+        self.roll()
+        records, runs = owners(records)
+        cameras = [(c[0], c[1], c[2], c[3], owners(c[4])[0]) for c in cameras]
+        self.own(runs)
         if self.real:
             self.real.frame(view, records, repeat, list(cameras))
         self.out.u8(cmv.FRAME)
@@ -508,15 +549,24 @@ class Exporter:
         self.prev_view2, self.prev_view = self.prev_view, vq
         q = self.records(records, "records", self.prev_records, self.prev_records2)
         self.prev_records2, self.prev_records = self.prev_records, q
-        self.out.u32(len(cameras))
-        for cid, w, h, cview, crecords in cameras:
-            for x in (cid, w, h):
-                self.out.u32(x)
-            self.out.bytes_(cview)
-            self.records(crecords, "records")
+        self.cameras(cameras)
         self.frames += repeat
 
     def note(self, json_text):
+        said = json.loads(json_text)
+        if "play" in said:
+            self.plays.append(said["play"])
+        elif "section" in said:
+            # as the player keeps them: the film begins with one, and a section with no frame
+            # yet gives way to the next
+            section = said["section"]
+            if not self.sections:
+                self.sections.append({"name": "unnamed", "start": 0.0})
+            if self.sections[-1]["start"] >= section["start"]:
+                self.sections.pop()
+            self.sections.append(section)
+        elif "captions" in said:
+            self.captions = said["captions"]
         # (no roll: a note at the film's end stays in its last chunk, with frames)
         if self.real:
             self.real.note(json_text)
@@ -525,6 +575,7 @@ class Exporter:
         self.raw["notes"] += len(json_text)
 
     def sound(self, file):
+        self.sound_file = bytes(file)
         if self.real:
             self.real.sound(file)
         self.out.u8(cmv.SOUND)
@@ -541,6 +592,97 @@ class Exporter:
 
     def drain(self):
         return self.real.drain() if self.real else b""
+
+    def chapters(self) -> list[list]:
+        """The film's chapters, [start, end, title] (seconds), as its player names them: its
+        sections if it has several, else its plays by the line that played them."""
+        duration = self.frames / S.fps
+        if len(self.sections) > 1:
+            ends = [s["start"] for s in self.sections[1:]] + [duration]
+            return [[s["start"], end, s["name"]] for s, end in zip(self.sections, ends)]
+        files = {p["where"][0] for p in self.plays if p.get("where")}
+
+        def title(p):
+            if not p.get("where"):
+                return f"Play {p['index'] + 1}"
+            file, line = p["where"]
+            if len(files) > 1:
+                return f"{Path(file).name}:{line}"
+            return f"Line {line}"
+
+        return [[p["start"], p["end"], title(p)] for p in self.plays]
+
+
+# the scene being exported: its stops are drawn from its camera and mobjects
+SCENE: list = []
+o_section, o_close = film_module.Film.section, film_module.Film.close
+
+
+def render_stops(film) -> None:
+    """The stops of the values objects tagged since the last section's end: the frame recorded
+    last, again for each value (its tracker set to it, the scene's updaters run), then the
+    tracker as it was. Their handles and time go into the objects' note, written again."""
+    pending = [s for s in STOPS if "at" not in s["object"]]
+    if not pending or film._recorder is None:
+        return
+    scene, ex = SCENE[-1], film._recorder
+    frame = film.frame_count - 1
+    if frame < 0:
+        raise ValueError("a values object's section has no frame for its stops")
+
+    def update():
+        for mob in scene.mobjects:
+            mob.update(0)
+
+    for s in pending:
+        entry, tracker = s["object"], s["tracker"]
+        was, handles = tracker.get_value(), []
+        for k, value in enumerate(entry["values"]):
+            tracker.set_value(value)
+            update()
+            view, records, cameras = film.feeder.frame(
+                scene.camera, scene.display_list()
+            )
+            ex.stop(entry["id"], k, frame, view, records, cameras)
+            handles.append(handle_at(s["handle"]))
+        tracker.set_value(was)
+        update()
+        entry["handles"], entry["at"] = handles, frame / S.fps
+    ex.note(json.dumps({"objects": OBJECTS}))
+
+
+def section(self, *a, **k):
+    render_stops(self)
+    return o_section(self, *a, **k)
+
+
+def close(self):
+    render_stops(self)
+    return o_close(self)
+
+
+def aac(wav: bytes) -> bytes:
+    """A sound file as AAC in ADTS frames: what a page's audio element plays, and what an MP4's
+    audio track holds once the frames' headers are dropped."""
+    return subprocess.run(
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-i",
+            "-",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-f",
+            "adts",
+            "-",
+        ],
+        input=wav,
+        capture_output=True,
+        check=True,
+    ).stdout
 
 
 REAL = _engine.Recorder
@@ -576,14 +718,19 @@ def film_video(take: str) -> list[tuple[bytes, bytes, int, int]]:
     return chunks
 
 
-def film(meta: dict, chunks) -> bytes:
+def film(meta: dict, chunks, sound: bytes | None = None) -> bytes:
+    """The film's bytes: its header, chunks and (a video film's) sound after them."""
     index, at = [], 0
     for draw, video, first, n in chunks:
         index.append((at, len(draw), len(video), first, n))
         at += len(draw) + len(video)
     meta = dict(meta, frames=sum(c[3] for c in chunks), chunks=len(chunks))
-    return cmv.header(meta, index) + b"".join(
-        draw + video for draw, video, _, _ in chunks
+    if sound:
+        meta["sound"] = {"offset": at, "bytes": len(sound), "type": "audio/aac"}
+    return (
+        cmv.header(meta, index)
+        + b"".join(draw + video for draw, video, _, _ in chunks)
+        + (sound or b"")
     )
 
 
@@ -638,8 +785,10 @@ def export(
         S.fps,
     )
     feed.Feeder.make_record, feed.Feeder.mesh = make_record, mesh
+    film_module.Film.section, film_module.Film.close = section, close
     film_module._engine = Shim()
     OBJECTS.clear()
+    STOPS.clear()
 
     src, out_path = Path(scene).resolve(), Path(out).resolve()
     with tempfile.TemporaryDirectory() as tmp:
@@ -647,14 +796,15 @@ def export(
         kind = load_scene(src, name, ce)
         t0 = time.perf_counter()
         with open(take, "wb") as f:
-            kind().render(take=f.write)
+            SCENE.append(kind())
+            SCENE[-1].render(take=f.write)
         render_s = time.perf_counter() - t0
         ex = EXPORTERS[-1]
         forms, video_s = {}, None
-        if OBJECTS and S.form == "video":
-            raise ValueError(
-                "a scene with interactive objects is exported drawn: a video can't be posed"
-            )
+        notes = {
+            "chapters": ex.chapters(),
+            "captions": [[c["start"], c["end"], c["text"]] for c in ex.captions],
+        }
         if S.form in ("drawn", "auto"):
             engine = {
                 "name": "manimgx",
@@ -672,6 +822,7 @@ def export(
                     tracks=tracks,
                     q=Q,
                     engine=engine,
+                    **notes,
                 ),
                 ex.chunks,
             )
@@ -679,8 +830,11 @@ def export(
             t1 = time.perf_counter()
             tracks = [{"width": S.width, "height": S.height, "alpha": False}]
             forms["video"] = film(
-                dict(ex.meta, form="video", scene=kind.__name__, tracks=tracks),
+                dict(
+                    ex.meta, form="video", scene=kind.__name__, tracks=tracks, **notes
+                ),
                 film_video(take),
+                aac(ex.sound_file) if ex.sound_file else None,
             )
             video_s = time.perf_counter() - t1
         take_mb = Path(take).stat().st_size / 1e6
