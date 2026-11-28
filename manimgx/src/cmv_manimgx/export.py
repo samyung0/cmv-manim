@@ -33,6 +33,7 @@ import tempfile
 import time
 from collections import Counter
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 
 import manimgx as m
@@ -111,11 +112,7 @@ def owners(records: bytes) -> tuple[bytes, list[tuple[int, int, int]]]:
     R = R.copy()
     R[:, 56:64] = (flags & ~OWNED).view(np.uint8).reshape(-1, 8)
     edges = np.flatnonzero(np.diff(ids, prepend=0, append=0))
-    runs = [
-        (int(a), int(b - a), int(ids[a]))
-        for a, b in zip(edges[:-1], edges[1:])
-        if ids[a]
-    ]
+    runs = [(int(a), int(b - a), int(ids[a])) for a, b in pairwise(edges) if ids[a]]
     return R.tobytes(), runs
 
 
