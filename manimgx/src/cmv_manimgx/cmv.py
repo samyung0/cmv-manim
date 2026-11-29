@@ -79,7 +79,7 @@ expression trees, while the film is paused (`slider`, `live`). The header lists 
 tagged objects as the objects' note last had them, "objects": [{"id", …}, …], and has:
 
     "sliders": [{"name", "label", "min", "max", "value", "digits", "section"?}, …]
-        name    the variable trees use: ^[a-z][a-z0-9_]{0,15}$, not x, y, t, pi, e or a function
+        name    the variable trees use: ^[a-z][a-z0-9_]{0,15}$, not x, y, t, pi, e, an op or a function
         label   what the viewer sees (at most 40 characters)
         min < max, finite; value in [min, max]: the slider's value in the frame where the film
                 stops for it (its section's last), where every live object is drawn as the film
@@ -105,7 +105,8 @@ tagged objects as the objects' note last had them, "objects": [{"id", …}, …]
     [op, …args]: + and * with 2 or more args, - / ^ with 2, neg with 1, or a function: sin cos
     tan asin acos atan sinh cosh tanh exp ln log (base 10) sqrt abs floor ceil sign with 1,
     atan2 pow min max with 2. At most 512 nodes (each number, name and array) and 32 deep (a
-    leaf is 1 deep); the sliders' and live objects' JSON together at most 32 KiB.
+    leaf is 1 deep); the sliders' and live objects' JSON together at most 32 KiB, as JavaScript's
+    JSON.stringify writes it (UTF-8 bytes). A slider's name is none of the ops' or functions'.
 """
 
 import json
@@ -113,6 +114,7 @@ import math
 import re
 import struct
 import subprocess
+from decimal import Decimal
 
 import numpy as np
 
@@ -648,8 +650,10 @@ FUNCTIONS = {
     **dict.fromkeys(("log", "sqrt", "abs", "floor", "ceil", "sign"), 1),
     **dict.fromkeys(("atan2", "pow", "min", "max"), 2),
 }
+OPERATORS = ("+", "-", "*", "/", "^", "neg")
 CONSTANTS = ("pi", "e")
-RESERVED = {"x", "y", "t", *CONSTANTS, *FUNCTIONS}
+# names a slider may not take (as Capy's reader and server): variables, constants and ops
+RESERVED = {"x", "y", "t", *CONSTANTS, *OPERATORS, *FUNCTIONS}
 # each kind's own variable (its point "at" and a riemann's "n" have none)
 VARIABLE = {"point": None, "graph": "x", "curve": "t", "area": "x", "riemann": "x"}
 RULES = ("left", "right", "mid")
@@ -662,6 +666,55 @@ def _number(v) -> bool:
         return math.isfinite(v)
     except OverflowError:  # an int past a double's range
         return False
+
+
+def _integer(v, lo: float, hi: float) -> bool:
+    """A whole number in [lo, hi], as JSON has it (1.0 is one, as JavaScript and Go read it)."""
+    return _number(v) and float(v).is_integer() and lo <= v <= hi
+
+
+def js_number(v) -> str:
+    """A finite number as JavaScript's JSON.stringify writes it."""
+    v = float(v)  # (an int too: JavaScript reads it as a double)
+    if v == 0:
+        return "0"
+    if v.is_integer() and abs(v) < 1e21:
+        return str(int(v))
+    sign, digits, exp = Decimal(repr(v)).normalize().as_tuple()
+    d, k = "".join(map(str, digits)), len(digits)
+    n = exp + k  # where the decimal point falls in the digits
+    out = (
+        d + "0" * (n - k)
+        if k <= n <= 21
+        else d[:n] + "." + d[n:]
+        if 0 < n <= 21
+        else "0." + "0" * -n + d
+        if -6 < n <= 0
+        else d[0]
+        + ("." + d[1:] if k > 1 else "")
+        + f"e{'+' if n > 0 else '-'}{abs(n - 1)}"
+    )
+    return ("-" if sign else "") + out
+
+
+def js_size(v) -> int:
+    """`v`'s size in UTF-8 bytes as JavaScript's JSON.stringify writes it (raw non-ASCII, no
+    spaces, numbers in its form); Invalid for a number past float64."""
+    if isinstance(v, bool) or v is None:
+        return len(json.dumps(v))
+    if isinstance(v, (int, float)):
+        if not _number(v):
+            raise Invalid("the sliders or live objects have a number past float64")
+        return len(js_number(v))
+    if isinstance(v, str):
+        return len(json.dumps(v, ensure_ascii=False).encode("utf-8", "surrogatepass"))
+    if isinstance(v, list):
+        return 2 + max(len(v) - 1, 0) + sum(map(js_size, v))
+    return (  # a dict: "key":value pairs
+        2
+        + max(len(v) - 1, 0)
+        + sum(js_size(str(k)) + 1 + js_size(x) for k, x in v.items())
+    )
 
 
 def check_tree(tree, names, what: str = "a tree") -> None:
@@ -707,23 +760,21 @@ def _range(v) -> bool:
 
 
 def _samples(v) -> bool:
-    return isinstance(v, int) and not isinstance(v, bool) and 2 <= v <= 10000
+    return _integer(v, 2, 10000)
 
 
 def check_live(meta: dict) -> None:
     """Invalid unless the header's "sliders" and "live" (if any) keep every rule above."""
-    sliders, live = meta.get("sliders"), meta.get("live")
-    if sliders is None and live is None:
+    if "sliders" not in meta and "live" not in meta:
         return
     if meta.get("form") != "drawn":
         raise Invalid("only a drawn film has sliders and live objects")
-    sliders = [] if sliders is None else sliders
-    live = [] if live is None else live
+    sliders, live = meta.get("sliders", []), meta.get("live", [])  # absent: none
     if not isinstance(sliders, list) or len(sliders) > LIVE["sliders"]:
         raise Invalid(f"the sliders are not a list of at most {LIVE['sliders']}")
     if not isinstance(live, list) or len(live) > LIVE["live"]:
         raise Invalid(f"the live objects are not a list of at most {LIVE['live']}")
-    size = sum(len(json.dumps(x, separators=(",", ":"))) for x in (sliders, live))
+    size = js_size(sliders) + js_size(live)
     if size > LIVE["json"]:
         raise Invalid(
             f"the sliders and live objects take more than {LIVE['json']} bytes"
@@ -750,18 +801,10 @@ def check_live(meta: dict) -> None:
         if not (_number(value) and lo <= value <= hi):
             raise Invalid(f"slider {name}'s value is not within its min and max")
         digits = s.get("digits")
-        if not (
-            isinstance(digits, int)
-            and not isinstance(digits, bool)
-            and 0 <= digits <= 6
-        ):
+        if not _integer(digits, 0, 6):
             raise Invalid(f"slider {name}'s digits are not 0 to 6")
         section = s.get("section")
-        if section is not None and not (
-            isinstance(section, int)
-            and not isinstance(section, bool)
-            and 0 <= section < slides
-        ):
+        if "section" in s and not _integer(section, 0, slides - 1):
             raise Invalid(f"slider {name}'s section is not one of the film's slides")
     objects = meta.get("objects", [])
     if not isinstance(objects, list) or not all(
@@ -774,17 +817,15 @@ def check_live(meta: dict) -> None:
             raise Invalid(f"live object {i} is not an object")
         obj, part, kind = e.get("object"), e.get("part", 0), e.get("kind")
         what = f"live object {i} ({kind})"
-        if not (isinstance(obj, int) and not isinstance(obj, bool) and obj in ids):
+        if not (_number(obj) and obj in ids):
             raise Invalid(f"{what} is not one of the film's objects")
-        if not (isinstance(part, int) and not isinstance(part, bool) and part >= 0):
+        if not _integer(part, 0, 2**32 - 1):
             raise Invalid(f"{what}'s part is not a record index")
         hide = e.get("hide", [])
         if not (
             isinstance(hide, list)
             and len(hide) <= LIVE["hide"]
-            and all(
-                isinstance(h, int) and not isinstance(h, bool) and h >= 0 for h in hide
-            )
+            and all(_integer(h, 0, 2**32 - 1) for h in hide)
             and len(set(hide)) == len(hide)
             and part not in hide
         ):

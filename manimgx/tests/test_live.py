@@ -1,5 +1,6 @@
 """slider() and live(): the expression parser, the header's rules, and exports that check them."""
 
+import json
 import os
 import subprocess
 import sys
@@ -253,3 +254,37 @@ def test_a_live_object_that_disagrees_with_its_scene_fails_the_export(tmp_path):
         and "from its expression at a = " in run.stderr
     )
     assert not (tmp_path / "film.cmv").exists()
+
+
+# ── Capy's shared vectors (server/internal/cmvfile/testdata/live-vectors.json, copied) ──
+VECTORS = json.loads((Path(__file__).parent / "live-vectors.json").read_text())
+
+
+@pytest.mark.parametrize("vector", VECTORS, ids=[v["name"] for v in VECTORS])
+def test_the_live_rules_agree_with_capys_vectors(vector):
+    meta = {
+        "form": "drawn",
+        "slides": [[0, 1, "A"], [1, 2, "B"], [2, 3, "C"]],
+        "objects": [{"id": i} for i in range(1, 10)],
+        "sliders": vector["sliders"],
+        "live": vector["live"],
+    }
+    if vector["ok"]:
+        cmv.check_live(meta)
+    else:
+        with pytest.raises(cmv.Invalid):
+            cmv.check_live(meta)
+
+
+def test_a_slider_may_not_take_an_ops_name():
+    with pytest.raises(ValueError, match="name"):
+        slider(m.ValueTracker(0), 0, 1, label="neg")
+
+
+def test_the_byte_budget_is_counted_as_javascript_writes_json():
+    assert cmv.js_number(1e16) == "10000000000000000"
+    assert cmv.js_number(1.5e-6) == "0.0000015"
+    assert cmv.js_number(1e21) == "1e+21"
+    assert cmv.js_size([{"label": "é", "x": [1.0, 2.5]}]) == len(
+        '[{"label":"é","x":[1,2.5]}]'.encode()
+    )

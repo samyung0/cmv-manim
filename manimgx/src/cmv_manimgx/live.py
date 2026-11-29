@@ -262,7 +262,7 @@ def slider(
     ):
         raise ValueError(
             f"slider {name!r}: a name is a lowercase letter, then up to 15 lowercase letters, "
-            "digits or _, and not x, y, t, pi, e or a function (pass name=… if the label isn't one)"
+            "digits or _, and not x, y, t, pi, e, neg or a function (pass name=… if the label isn't one)"
         )
     if any(s["entry"]["name"] == name for s in SLIDERS):
         raise ValueError(f"slider {name!r} is declared twice")
@@ -579,9 +579,10 @@ def disagreement(obj, env) -> float:
         ok = np.isfinite(y)
         xs, ys = np.r_[lo, s[ok], hi], np.r_[0, y[ok], 0]
     else:
-        count = int(
-            np.clip(np.floor(np.nan_to_num(evaluate(e["n"], env), nan=1)), 1, 1000)
-        )
+        n = float(evaluate(e["n"], env))
+        if not np.isfinite(n):
+            return 0.0  # no value: Capy keeps what it drew last, so there is nothing to check
+        count = int(np.clip(np.floor(n), 1, 1000))
         if count != len(members):
             return np.inf
         dx = (hi - lo) / count
