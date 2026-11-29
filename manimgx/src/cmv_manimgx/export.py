@@ -47,6 +47,8 @@ from manimgx.rendering import film as film_module
 
 from . import cmv
 from .interactive import OBJECTS, STOPS, TAG, handle_at
+from .live import LIVES, SLIDERS, settle
+from .live import header as live_header
 
 
 @dataclass
@@ -605,21 +607,58 @@ SCENE: list = []
 o_section, o_close = film_module.Film.section, film_module.Film.close
 
 
-def render_stops(film) -> None:
-    """The stops of the values objects tagged since the last section's end: the frame recorded
-    last, again for each value (its tracker set to it, the scene's updaters run), then the
-    tracker as it was. Their handles and time go into the objects' note, written again."""
-    pending = [s for s in STOPS if "at" not in s["object"]]
-    if not pending or film._recorder is None:
+def section_end(film) -> None:
+    """As a section ends: its sliders' values and live objects (live.py's settle), then the stops of
+    its values objects."""
+    if film._recorder is None:
         return
     scene, ex = SCENE[-1], film._recorder
     frame = film.frame_count - 1
-    if frame < 0:
-        raise ValueError("a values object's section has no frame for its stops")
 
     def update():
         for mob in scene.mobjects:
             mob.update(0)
+
+    if any(not s["done"] for s in SLIDERS) or any(not o["done"] for o in LIVES):
+        if frame < 0:
+            raise ValueError("a live object's section has no frame")
+        records = Counter()
+        for _, n, oid in ex.runs:  # the objects' records in the section's last frame
+            records[oid] += n
+        kept = keep([*scene.mobjects, *(s["tracker"] for s in SLIDERS)])
+        try:
+            settle(update, records, frame / S.fps)
+        finally:
+            for mob, state, subs in kept:  # the film goes on from the scene as it was
+                mob.__dict__.clear()
+                mob.__dict__.update(state)
+                mob.submobjects = subs
+    render_stops(film, scene, ex, frame, update)
+
+
+def keep(mobjects) -> list[tuple]:
+    """Every member of these mobjects' families with its attributes and submobjects as they
+    are, to put back after the live checks: running the updaters at other values can leave a
+    family larger (`become` aligns it to the largest it was), which the film's later frames
+    would draw."""
+    kept, seen = [], set()
+    for root in mobjects:
+        for mob in root.get_family():
+            if id(mob) not in seen:
+                seen.add(id(mob))
+                kept.append((mob, dict(mob.__dict__), list(mob.submobjects)))
+    return kept
+
+
+def render_stops(film, scene, ex, frame, update) -> None:
+    """The stops of the values objects tagged since the last section's end: the frame recorded
+    last, again for each value (its tracker set to it, the scene's updaters run), then the
+    tracker as it was. Their handles and time go into the objects' note, written again."""
+    pending = [s for s in STOPS if "at" not in s["object"]]
+    if not pending:
+        return
+    if frame < 0:
+        raise ValueError("a values object's section has no frame for its stops")
 
     for s in pending:
         entry, tracker = s["object"], s["tracker"]
@@ -643,12 +682,12 @@ def render_stops(film) -> None:
 
 
 def section(self, *a, **k):
-    render_stops(self)
+    section_end(self)
     return o_section(self, *a, **k)
 
 
 def close(self):
-    render_stops(self)
+    section_end(self)
     return o_close(self)
 
 
@@ -780,6 +819,8 @@ def export(
     film_module._engine = Shim()
     OBJECTS.clear()
     STOPS.clear()
+    SLIDERS.clear()
+    LIVES.clear()
 
     src, out_path = Path(scene).resolve(), Path(out).resolve()
     with tempfile.TemporaryDirectory() as tmp:
@@ -805,18 +846,23 @@ def export(
             tracks = [
                 {"width": v.w, "height": v.h, "alpha": True} for v in ex.video_list
             ]
-            forms["drawn"] = film(
-                dict(
-                    ex.meta,
-                    form="drawn",
-                    scene=kind.__name__,
-                    tracks=tracks,
-                    q=Q,
-                    engine=engine,
-                    **notes,
-                ),
-                ex.chunks,
+            meta = dict(
+                ex.meta,
+                form="drawn",
+                scene=kind.__name__,
+                tracks=tracks,
+                q=Q,
+                engine=engine,
+                **notes,
             )
+            if OBJECTS:
+                meta["objects"] = OBJECTS
+            meta.update(live_header(notes["slides"]))
+            try:
+                cmv.check_live(meta)
+            except cmv.Invalid as e:
+                raise ValueError(f"the film's live objects: {e}") from None
+            forms["drawn"] = film(meta, ex.chunks)
         if S.form == "video" or (S.form == "auto" and not OBJECTS):
             t1 = time.perf_counter()
             tracks = [{"width": S.width, "height": S.height, "alpha": False}]

@@ -73,9 +73,41 @@ Points in the objects' note are in scene units, [x, y, z]: "pivot", "target", "a
 polyline), "handles"; "within" is a rectangle [x0, y0, x1, y1]; "snap" is in scene units, "step"
 in degrees, "tolerance" a distance in scene units; "followers" are object ids, each of whose
 objects "follows" its leader.
+
+Live objects (drawn form only): objects the page recomputes as its viewer drags a slider, from
+expression trees, while the film is paused (`slider`, `live`). The header lists the film's
+tagged objects as the objects' note last had them, "objects": [{"id", …}, …], and has:
+
+    "sliders": [{"name", "label", "min", "max", "value", "digits", "section"?}, …]
+        name    the variable trees use: ^[a-z][a-z0-9_]{0,15}$, not x, y, t, pi, e or a function
+        label   what the viewer sees (at most 40 characters)
+        min < max, finite; value in [min, max]: the slider's value in the frame where the film
+                stops for it (its section's last), where every live object is drawn as the film
+                holds it
+        digits  0–6, the decimals the value shows with
+        section the slide (index into "slides") it belongs to; absent: every slide
+      at most 8, names unique
+    "live": [{"object", "part", "kind", "map", …}, …]
+        object  a tagged object's id (in "objects"); part: which of its records (default 0); an
+                (object, part) at most once
+        map     [ax, bx, cx, ay, by, cy]: the axes' affine map from math to scene units,
+                X = ax*x + bx*y + cx, Y = ay*x + by*y + cy, Z = 0
+        kind    point    "at": [x tree, y tree]; the page moves the object by its change
+                graph    "y" tree in x over "x": [lo, hi], "samples" (2–10000)
+                curve    "xy": [x tree, y tree] in t over "t": [lo, hi], "samples"
+                area     between y = "y" and 0 over "x": [lo, hi], "samples"
+                riemann  "n" tree (sliders only; floored, clamped to 1–1000) rectangles over
+                         "x": [lo, hi], each "rule" (left, right, mid) high, of the "y" tree
+      at most 64
+    A tree is a finite number, a name (its kind's variable, a slider's name, pi or e) or
+    [op, …args]: + and * with 2 or more args, - / ^ with 2, neg with 1, or a function: sin cos
+    tan asin acos atan sinh cosh tanh exp ln log (base 10) sqrt abs floor ceil sign with 1,
+    atan2 pow min max with 2. At most 512 nodes (each number, name and array) and 32 deep (a
+    leaf is 1 deep); the sliders' and live objects' JSON together at most 32 KiB.
 """
 
 import json
+import math
 import re
 import struct
 import subprocess
@@ -442,7 +474,7 @@ def validate(data: bytes) -> dict:
         raise Invalid("the header is too long")
     try:
         meta = json.loads(data[8 : 8 + n])
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         raise Invalid("the header is not JSON") from e
     if not isinstance(meta, dict) or meta.get("cmv") != VERSION:
         raise Invalid("not a CMV version this reads")
@@ -550,6 +582,7 @@ def validate(data: bytes) -> dict:
             for r in rows
         ):
             raise Invalid(f"the {key} are not [start, end, text] rows")
+    check_live(meta)
     return meta
 
 
@@ -580,3 +613,192 @@ def _check_video(
             len(segments) != 1 or start != first or len(colour) != frames
         ):
             raise Invalid(f"chunk {chunk}'s video doesn't cover its frames")
+
+
+# ── live objects: the header's "sliders" and "live" ─────────────────────────────────────────
+LIVE = {"sliders": 8, "live": 64, "nodes": 512, "depth": 32, "json": 32 << 10}
+NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
+# Capy's graph CALLS: name -> arguments
+FUNCTIONS = {
+    **dict.fromkeys(
+        (
+            "sin",
+            "cos",
+            "tan",
+            "asin",
+            "acos",
+            "atan",
+            "sinh",
+            "cosh",
+            "tanh",
+            "exp",
+            "ln",
+        ),
+        1,
+    ),
+    **dict.fromkeys(("log", "sqrt", "abs", "floor", "ceil", "sign"), 1),
+    **dict.fromkeys(("atan2", "pow", "min", "max"), 2),
+}
+CONSTANTS = ("pi", "e")
+RESERVED = {"x", "y", "t", *CONSTANTS, *FUNCTIONS}
+# each kind's own variable (its point "at" and a riemann's "n" have none)
+VARIABLE = {"point": None, "graph": "x", "curve": "t", "area": "x", "riemann": "x"}
+RULES = ("left", "right", "mid")
+
+
+def _number(v) -> bool:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:  # an int past a double's range
+        return False
+
+
+def check_tree(tree, names, what: str = "a tree") -> None:
+    """Invalid unless `tree` is a tree over `names` (and pi, e) within the node and depth caps."""
+    nodes = 0
+
+    def walk(node, depth: int):
+        nonlocal nodes
+        nodes += 1
+        if depth > LIVE["depth"]:
+            raise Invalid(f"{what} is nested more than {LIVE['depth']} deep")
+        if nodes > LIVE["nodes"]:
+            raise Invalid(f"{what} has more than {LIVE['nodes']} nodes")
+        if isinstance(node, str):
+            if node not in names and node not in CONSTANTS:
+                raise Invalid(f"{what} uses {node!r}, a name it may not use")
+            return
+        if _number(node):
+            return
+        if not (isinstance(node, list) and node and isinstance(node[0], str)):
+            raise Invalid(f"{what} is not a number, a name or [op, …args]")
+        op, args = node[0], node[1:]
+        if op in ("+", "*"):
+            ok = len(args) >= 2
+        elif op in ("-", "/", "^"):
+            ok = len(args) == 2
+        elif op == "neg":
+            ok = len(args) == 1
+        elif op in FUNCTIONS:
+            ok = len(args) == FUNCTIONS[op]
+        else:
+            raise Invalid(f"{what} uses {op!r}, which is not an operator or function")
+        if not ok:
+            raise Invalid(f"{what} gives {op!r} {len(args)} arguments")
+        for a in args:
+            walk(a, depth + 1)
+
+    walk(tree, 1)
+
+
+def _range(v) -> bool:
+    return isinstance(v, list) and len(v) == 2 and all(map(_number, v)) and v[0] < v[1]
+
+
+def _samples(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and 2 <= v <= 10000
+
+
+def check_live(meta: dict) -> None:
+    """Invalid unless the header's "sliders" and "live" (if any) keep every rule above."""
+    sliders, live = meta.get("sliders"), meta.get("live")
+    if sliders is None and live is None:
+        return
+    if meta.get("form") != "drawn":
+        raise Invalid("only a drawn film has sliders and live objects")
+    sliders = [] if sliders is None else sliders
+    live = [] if live is None else live
+    if not isinstance(sliders, list) or len(sliders) > LIVE["sliders"]:
+        raise Invalid(f"the sliders are not a list of at most {LIVE['sliders']}")
+    if not isinstance(live, list) or len(live) > LIVE["live"]:
+        raise Invalid(f"the live objects are not a list of at most {LIVE['live']}")
+    size = sum(len(json.dumps(x, separators=(",", ":"))) for x in (sliders, live))
+    if size > LIVE["json"]:
+        raise Invalid(
+            f"the sliders and live objects take more than {LIVE['json']} bytes"
+        )
+    slides, names = len(meta.get("slides", [])), []
+    for s in sliders:
+        if not isinstance(s, dict):
+            raise Invalid("a slider is not an object")
+        name = s.get("name")
+        if not (
+            isinstance(name, str) and NAME.fullmatch(name) and name not in RESERVED
+        ):
+            raise Invalid(f"a slider's name is not a name a tree may use: {name!r}")
+        if name in names:
+            raise Invalid(f"two sliders are named {name!r}")
+        names.append(name)
+        if not (isinstance(s.get("label"), str) and len(s["label"]) <= 40):
+            raise Invalid(
+                f"slider {name}'s label is not a string of at most 40 characters"
+            )
+        lo, hi, value = s.get("min"), s.get("max"), s.get("value")
+        if not (_number(lo) and _number(hi) and lo < hi):
+            raise Invalid(f"slider {name}'s min and max are not finite, min < max")
+        if not (_number(value) and lo <= value <= hi):
+            raise Invalid(f"slider {name}'s value is not within its min and max")
+        digits = s.get("digits")
+        if not (
+            isinstance(digits, int)
+            and not isinstance(digits, bool)
+            and 0 <= digits <= 6
+        ):
+            raise Invalid(f"slider {name}'s digits are not 0 to 6")
+        section = s.get("section")
+        if section is not None and not (
+            isinstance(section, int)
+            and not isinstance(section, bool)
+            and 0 <= section < slides
+        ):
+            raise Invalid(f"slider {name}'s section is not one of the film's slides")
+    objects = meta.get("objects", [])
+    if not isinstance(objects, list) or not all(
+        isinstance(o, dict) and isinstance(o.get("id"), int) for o in objects
+    ):
+        raise Invalid("the objects are not a list of objects with ids")
+    ids, seen = {o["id"] for o in objects}, set()
+    for i, e in enumerate(live):
+        if not isinstance(e, dict):
+            raise Invalid(f"live object {i} is not an object")
+        obj, part, kind = e.get("object"), e.get("part", 0), e.get("kind")
+        what = f"live object {i} ({kind})"
+        if not (isinstance(obj, int) and not isinstance(obj, bool) and obj in ids):
+            raise Invalid(f"{what} is not one of the film's objects")
+        if not (isinstance(part, int) and not isinstance(part, bool) and part >= 0):
+            raise Invalid(f"{what}'s part is not a record index")
+        if (obj, part) in seen:
+            raise Invalid(f"{what} draws object {obj}'s part {part} again")
+        seen.add((obj, part))
+        if kind not in VARIABLE:
+            raise Invalid(f"live object {i}'s kind is not one of {', '.join(VARIABLE)}")
+        m = e.get("map")
+        if not (isinstance(m, list) and len(m) == 6 and all(map(_number, m))):
+            raise Invalid(f"{what}'s map is not six finite numbers")
+        own = [*names, VARIABLE[kind]] if VARIABLE[kind] else names
+        if kind == "point":
+            at = e.get("at")
+            if not (isinstance(at, list) and len(at) == 2):
+                raise Invalid(f"{what}'s at is not [x tree, y tree]")
+            for t in at:
+                check_tree(t, names, f"{what}'s at")
+            continue
+        span = "t" if kind == "curve" else "x"
+        if not _range(e.get(span)):
+            raise Invalid(f"{what}'s {span} is not a range [lo, hi], lo < hi")
+        if kind == "riemann":
+            check_tree(e.get("n"), names, f"{what}'s n")
+            if e.get("rule") not in RULES:
+                raise Invalid(f"{what}'s rule is not one of {', '.join(RULES)}")
+        elif not _samples(e.get("samples")):
+            raise Invalid(f"{what}'s samples are not 2 to 10000")
+        if kind == "curve":
+            xy = e.get("xy")
+            if not (isinstance(xy, list) and len(xy) == 2):
+                raise Invalid(f"{what}'s xy is not [x tree, y tree]")
+            for t in xy:
+                check_tree(t, own, f"{what}'s xy")
+        else:
+            check_tree(e.get("y"), own, f"{what}'s y")

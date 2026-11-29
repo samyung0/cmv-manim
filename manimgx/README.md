@@ -106,6 +106,40 @@ box = always_redraw(lambda: Rectangle(width=width.get_value(), height=1))
 interactive(width, values=[1, 2, 3, 4], handle=lambda: box.get_right(), label="Drag the edge")
 ```
 
+## Live objects
+
+`slider(tracker, min, max, label=None, digits=2, name=None)` lets the viewer drag a `ValueTracker`
+while the film is paused, and `live(mobject, axes=…, …)` makes a mobject that follows it: Capy
+draws it again in the browser at every value. Python can't ship with a film, so a live object
+says what it draws as expressions: `+ - * / ^` (or `**`), parentheses, numbers, `pi`, `e`, the
+functions `sin cos tan asin acos atan sinh cosh tanh exp ln log sqrt abs floor ceil sign atan2
+pow min max` (`log` is base 10), the kind's own variable and the sliders' names.
+
+```python
+from cmv_manimgx import live, slider
+
+a = ValueTracker(1)
+slider(a, 0.25, 2.5, label="a")      # its name in expressions: the label, or name=…
+graph = always_redraw(lambda: axes.plot(lambda x: a.get_value() * np.sin(x)))
+live(graph, axes=axes, y="a*sin(x)", x=(-4, 4))
+```
+
+| Kind | Call |
+| --- | --- |
+| a point | `live(dot, axes=axes, at=("1", "a*sin(1)"))` |
+| a graph | `live(graph, axes=axes, y="a*sin(x)", x=(-4, 4), samples=600)` |
+| a parametric curve | `live(curve, axes=axes, xy=("cos(3*t+a)", "sin(2*t)"), t=(0, TAU))` |
+| the area under a graph | `live(area, axes=axes, area="a*sin(x)", x=(-2, 2))` |
+| Riemann rectangles | `live(rects, axes=axes, riemann="a*sin(x)", x=(-2, 2), n="floor(4*a)+2", rule="left")` (`left`, `right` or `mid`) |
+
+- A slider and the live objects that use it belong to the section they are declared in: Capy
+  shows the slider on that slide, where the film stops.
+- The exporter checks each live object against the scene at 5 values across each of its
+  sliders' ranges: the scene's drawing must be within 1% of the axes' size of the expression's.
+  A lambda and an expression that disagree fail the export, with the object's name.
+- The axes must be linear (no log axes) and flat; a film has at most 8 sliders and 64 live
+  objects. A live object is one mobject with points (a Riemann sum: a group of rectangles).
+
 Files written for ManimGL (`from manimlib import *`, such as 3Blue1Brown's) don't run on ManimGX.
 
 The file format is described in `src/cmv_manimgx/cmv.py`.

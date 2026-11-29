@@ -1,0 +1,247 @@
+"""slider() and live(): the expression parser, the header's rules, and exports that check them."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import manimgx as m
+import pytest
+from test_validate import drawn, video
+
+from cmv_manimgx import cmv, live, slider
+from cmv_manimgx.interactive import OBJECTS, STOPS
+from cmv_manimgx.live import LIVES, SLIDERS, parse
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+
+
+@pytest.fixture(autouse=True)
+def fresh():
+    for x in (OBJECTS, STOPS, SLIDERS, LIVES):
+        x.clear()
+    yield
+    for x in (OBJECTS, STOPS, SLIDERS, LIVES):
+        x.clear()
+
+
+# ── the parser ──
+@pytest.mark.parametrize(
+    ("text", "tree"),
+    [
+        ("a*sin(x)", ["*", "a", ["sin", "x"]]),
+        ("floor(4*a)+2", ["+", ["floor", ["*", 4, "a"]], 2]),
+        ("cos(3*t + a)", ["cos", ["+", ["*", 3, "t"], "a"]]),
+        ("-x**2", ["neg", ["^", "x", 2]]),
+        ("2^-x^2", ["^", 2, ["neg", ["^", "x", 2]]]),
+        ("1 + x + a", ["+", 1, "x", "a"]),
+        ("1 + (x + a)", ["+", 1, ["+", "x", "a"]]),
+        ("x - a - 1", ["-", ["-", "x", "a"], 1]),
+        ("atan2(x, a) / pi", ["/", ["atan2", "x", "a"], "pi"]),
+        ("-2.5e-1 * e", ["*", -0.25, "e"]),
+        ("10", 10),
+    ],
+)
+def test_expressions_parse_into_trees(text, tree):
+    assert parse(text, ["a", "x", "t"]) == tree
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("b*x", "'b' is not a name"),
+        ("y", "'y' is not a name"),
+        ("foo(x)", "not a function"),
+        ("sin(x, 1)", "takes 1"),
+        ("pow(x)", "takes 2"),
+        ("2x", "operator is missing"),
+        ("x.real", "unexpected '.'"),
+        ("a[0]", "unexpected '\\['"),
+        ('__import__("os")', "unexpected"),
+        ("lambda: x", "unexpected"),
+        ("x +", "unexpected"),
+        ("1e999", "not a finite number"),
+        ("+".join(["x"] * 600), "more than 512 nodes"),
+        ("sin(" * 40 + "x" + ")" * 40, "more than 32 deep"),
+        ("(" * 80 + "x" + ")" * 80, "too deep"),
+    ],
+)
+def test_expressions_past_the_language_or_its_caps_are_refused(text, why):
+    with pytest.raises(ValueError, match=why):
+        parse(text, ["a", "x"])
+
+
+# ── declaring ──
+def test_a_slider_takes_its_name_from_its_label():
+    slider(m.ValueTracker(1), 0, 2, label="k")
+    slider(m.ValueTracker(1), 0, 2, label="Speed (m/s)", name="v", digits=1)
+    assert [s["entry"]["name"] for s in SLIDERS] == ["k", "v"]
+    with pytest.raises(ValueError, match="name"):
+        slider(m.ValueTracker(1), 0, 2, label="Speed")
+    with pytest.raises(ValueError, match="name"):
+        slider(m.ValueTracker(1), 0, 2, label="x")
+
+
+def test_a_film_has_at_most_8_sliders():
+    for i in range(8):
+        slider(m.ValueTracker(0), 0, 1, label=f"s{i}")
+    with pytest.raises(ValueError, match="at most 8"):
+        slider(m.ValueTracker(0), 0, 1, label="s8")
+
+
+def test_a_live_graph_is_tagged_with_its_tree():
+    axes = m.Axes(x_range=[-4, 4], y_range=[-3, 3])
+    slider(m.ValueTracker(1), 0.25, 2.5, label="a")
+    graph = axes.plot(lambda x: x)
+    live(graph, axes=axes, y="a*sin(x)", x=(-4, 4))
+    [obj] = LIVES
+    assert obj["entry"]["object"] == OBJECTS[0]["id"] == 1
+    assert obj["entry"]["y"] == ["*", "a", ["sin", "x"]]
+    assert (obj["entry"]["samples"], obj["uses"]) == (600, ["a"])
+    with pytest.raises(ValueError, match="'b' is not a name"):
+        live(axes.plot(lambda x: x), axes=axes, y="b*x", x=(-1, 1))
+
+
+# ── the header's rules ──
+GRAPH = {
+    "object": 1,
+    "part": 0,
+    "kind": "graph",
+    "map": [1, 0, 0, 0, 1, 0],
+    "x": [-4, 4],
+    "samples": 600,
+    "y": ["*", "a", ["sin", "x"]],
+}
+SLIDER = {"name": "a", "label": "a", "min": 0.25, "max": 2.5, "value": 1, "digits": 2}
+OBJS = [{"id": i, "label": ""} for i in range(1, 10)]
+LONG = "abcdefghijklmnop"  # a slider name as long as can be
+
+
+def film(sliders=(SLIDER,), lives=(GRAPH,), **extra) -> bytes:
+    return drawn(sliders=list(sliders), live=list(lives), objects=OBJS, **extra)
+
+
+def test_a_film_with_every_kind_is_valid():
+    lives = [
+        GRAPH,
+        {"object": 2, "kind": "point", "map": [1, 0, 0, 0, 1, 0], "at": [1, "a"]},
+        {"object": 3, "kind": "curve", "map": [1, 0, 0, 0, 1, 0], "t": [0, 6.3],
+         "samples": 600, "xy": [["cos", "t"], ["sin", ["*", "a", "t"]]]},
+        {"object": 4, "kind": "area", "map": [1, 0, 0, 0, 1, 0], "x": [-2, 2],
+         "samples": 400, "y": "x"},
+        {"object": 5, "kind": "riemann", "map": [1, 0, 0, 0, 1, 0], "x": [-2, 2],
+         "n": ["floor", ["*", 4, "a"]], "rule": "mid", "y": "x"},
+    ]  # fmt: skip
+    meta = cmv.validate(film(lives=lives, slides=[[0, 1, "A"], [1, 2, "B"]]))
+    assert len(meta["live"]) == 5
+
+
+@pytest.mark.parametrize(
+    ("sliders", "lives", "why"),
+    [
+        ([SLIDER] * 2, [], "two sliders"),
+        ([{**SLIDER, "name": f"s{i}"} for i in range(9)], [], "at most 8"),
+        ([{**SLIDER, "name": "pi"}], [], "name"),
+        ([{**SLIDER, "name": "A"}], [], "name"),
+        ([{**SLIDER, "value": 3}], [], "within"),
+        ([{**SLIDER, "digits": 7}], [], "digits"),
+        ([{**SLIDER, "section": 0}], [], "section"),
+        ([{**SLIDER, "label": "x" * 41}], [], "label"),
+        ([SLIDER], [{**GRAPH, "object": 10}], "film's objects"),
+        ([SLIDER], [GRAPH, GRAPH], "again"),
+        ([SLIDER], [{**GRAPH, "kind": "surface"}], "kind"),
+        ([SLIDER], [{**GRAPH, "map": [1, 0, 0]}], "map"),
+        ([SLIDER], [{**GRAPH, "x": [4, -4]}], "range"),
+        ([SLIDER], [{**GRAPH, "samples": 10001}], "samples"),
+        ([SLIDER], [{**GRAPH, "y": ["*", "b", "x"]}], "'b'"),
+        ([SLIDER], [{**GRAPH, "y": ["*", "t", "x"]}], "'t'"),
+        ([SLIDER], [{**GRAPH, "y": ["-", "a", "x", 1]}], "3 arguments"),
+        ([SLIDER], [{**GRAPH, "y": ["eval", "x"]}], "not an operator"),
+        ([SLIDER], [{**GRAPH, "kind": "riemann", "n": "x", "rule": "left"}], "'x'"),
+        ([SLIDER], [{**GRAPH, "kind": "riemann", "n": 4, "rule": "trap"}], "rule"),
+        ([SLIDER], [{**GRAPH, "object": i} for i in range(1, 10)] * 8, "at most 64"),
+        ([{**SLIDER, "name": LONG}], [{**GRAPH, "object": i, "y": ["+", *[LONG] * 500]}
+                                      for i in range(1, 5)], "32768 bytes"),
+    ],
+)  # fmt: skip
+def test_headers_breaking_a_rule_are_refused(sliders, lives, why):
+    with pytest.raises(cmv.Invalid, match=why):
+        cmv.validate(film(sliders, lives))
+
+
+def test_a_video_film_has_no_live_objects():
+    with pytest.raises(cmv.Invalid, match="drawn"):
+        cmv.validate(video(sliders=[SLIDER], live=[]))
+
+
+# ── exports ──
+SCENE = """
+import numpy as np
+from manimgx import *
+from cmv_manimgx import live, slider
+
+
+class Live(Scene):
+    def construct(self):
+        self.next_section("First")
+        axes = Axes(x_range=[-4, 4, 1], y_range=[-3, 3, 1], x_length=6, y_length=4).shift(LEFT * 3)
+        small = Axes(x_range=[-1.5, 1.5], y_range=[-1.5, 1.5], x_length=3, y_length=3).shift(RIGHT * 4)
+        self.add(axes, small)
+        self.wait(0.2)
+        self.next_section("Second")
+        a = ValueTracker(1.0)
+        slider(a, 0.25, 2.5, label="a")
+        f = lambda x: a.get_value() * np.sin(x)
+        def rects():
+            dx = 4 / (np.floor(4 * a.get_value()) + 2)
+            return axes.get_riemann_rectangles(graph, x_range=[-2, 2 - dx / 2], dx=dx)
+        graph = always_redraw(lambda: axes.plot(f, x_range=[-4, 4]))
+        r = always_redraw(rects)
+        area = always_redraw(lambda: axes.get_area(graph, x_range=(-2, 2)))
+        dot = always_redraw(lambda: Dot(axes.c2p(1, f(1))))
+        curve = always_redraw(lambda: ParametricFunction(
+            lambda t: small.c2p(np.cos(3 * t + a.get_value()), np.sin(2 * t)), t_range=[0, TAU]))
+        live(graph, axes=axes, y="a*sin(x)", x=(-4, 4))
+        live(r, axes=axes, riemann="a*sin(x)", x=(-2, 2), n="floor(4*a)+2")
+        live(area, axes=axes, area="a*sin(x)", x=(-2, 2))
+        live(dot, axes=axes, at=("1", "a*sin(1)"))
+        live(curve, axes=small, xy=("cos(3*t+a)", "sin(2*t)"), t=(0, TAU))
+        self.add(graph, r, area, dot, curve)
+        self.play(a.animate.set_value(1.5), run_time=0.5)
+"""
+
+
+def export(tmp_path: Path, scene: str) -> subprocess.CompletedProcess:
+    (tmp_path / "scene.py").write_text(scene)
+    return subprocess.run(
+        [sys.executable, "-m", "cmv_manimgx", "export", "scene.py", "-o", "film.cmv",
+         "--form", "drawn", "--width", "320", "--height", "180", "--fps", "10"],
+        cwd=tmp_path, env=dict(os.environ, PYTHONPATH=str(SRC)), capture_output=True, text=True,
+        check=False,
+    )  # fmt: skip
+
+
+def test_a_scene_with_every_kind_exports_its_live_objects(tmp_path):
+    run = export(tmp_path, SCENE)
+    assert run.returncode == 0, run.stderr
+    meta = cmv.validate((tmp_path / "film.cmv").read_bytes())
+    assert meta["sliders"] == [{**SLIDER, "value": 1.5, "section": 1}]
+    assert [e["kind"] for e in meta["live"]] == [
+        "graph",
+        "riemann",
+        "area",
+        "point",
+        "curve",
+    ]
+    assert {e["object"] for e in meta["live"]} == {o["id"] for o in meta["objects"]}
+    assert meta["live"][0]["map"] == [0.75, 0, -3, 0, 0.66666667, 0]
+
+
+def test_a_live_object_that_disagrees_with_its_scene_fails_the_export(tmp_path):
+    run = export(tmp_path, SCENE.replace('y="a*sin(x)"', 'y="a*cos(x)"'))
+    assert run.returncode != 0
+    assert (
+        "live graph (scene.py:" in run.stderr
+        and "from its expression at a = " in run.stderr
+    )
+    assert not (tmp_path / "film.cmv").exists()

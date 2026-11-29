@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+### Added
+
+- `slider(tracker, min, max, …)` and `live(mobject, axes=…, …)`: objects a film's viewer
+  recomputes by dragging a slider (a point, a graph, a parametric curve, an area, Riemann
+  rectangles), declared as expressions, checked against the scene at export. The header's
+  `"sliders"`, `"live"` and `"objects"`; `validate()` checks them.
+
+### Fixed
+
+- `validate()` refuses a header nested too deep for JSON, as invalid, rather than failing.
+
 ## 0.2.0
 
 ### Added

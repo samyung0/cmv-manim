@@ -1,0 +1,638 @@
+"""Live objects: what a film's viewer recomputes by dragging a slider, while the film is paused.
+
+    from cmv_manimgx import live, slider
+
+    a = ValueTracker(1)
+    slider(a, 0.25, 2.5, label="a")
+    graph = always_redraw(lambda: axes.plot(lambda x: a.get_value() * np.sin(x)))
+    live(graph, axes=axes, y="a*sin(x)", x=(-4, 4))
+
+Python can't ship with a film, so each live object says what it draws again as expressions in a
+small math language, which the exporter parses into trees for the header (cmv.py): Python-style
+infix (+ - * / ^ or **, unary minus, parentheses), numbers, pi, e, Capy's functions
+(cmv.FUNCTIONS), the kind's own variable and the names of sliders declared before it.
+
+    live(dot, axes=axes, at=("1", "a*sin(1)"))                         a point
+    live(graph, axes=axes, y="a*sin(x)", x=(-4, 4), samples=600)       a graph y = f(x)
+    live(curve, axes=axes, xy=("cos(3*t+a)", "sin(2*t)"), t=(0, TAU))  a parametric curve
+    live(area, axes=axes, area="a*sin(x)", x=(-2, 2))                  the area under a graph
+    live(rects, axes=axes, riemann="a*sin(x)", x=(-2, 2), n="floor(4*a)+2", rule="left")
+
+A slider and the live objects that use it belong to the section they are declared in. As that
+section ends, the exporter takes each slider's value (the film stops there), the axes' map from
+`axes.c2p`, and checks every live object against the scene: at 5 values across each of its
+sliders' ranges (the tracker set to it and the scene's updaters run) the mobject's points must
+be within 1% of the axes' size of the expression's, through the map. Then the trackers are put
+back. A live object that disagrees with its expression fails the export, with its name.
+"""
+
+import re
+import sys
+from collections.abc import Sequence
+
+import numpy as np
+from manimgx import Mobject
+
+from . import cmv
+from .interactive import TAG, add, tag
+
+SLIDERS: list[dict] = []  # declared, in order: {"tracker", "entry", "done"}
+LIVES: list[dict] = []  # {"mob", "axes", "entry", "uses", "name", "done"}
+SAMPLES = {"graph": 600, "curve": 600, "area": 400}
+VALUES = 5  # the values of each slider a live object is checked at
+TOLERANCE = 0.01  # of the axes' size
+
+
+# ── the expression language ─────────────────────────────────────────────────────────────────
+TOKEN = re.compile(
+    r"\s*(?:(?P<num>(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)|(?P<name>[A-Za-z_]\w*)"
+    r"|(?P<op>\*\*|[-+*/^(),]))"
+)
+BINARY = {"+": 10, "-": 10, "*": 20, "/": 20, "^": 40, "**": 40}
+UNARY = 30  # binds looser than ^: -x^2 is -(x^2)
+LONGEST = 4096  # characters in an expression
+NESTING = 64  # parentheses, unary signs and powers within one another, while parsing
+
+
+def parse(text: str, names: Sequence[str]):
+    """The tree of expression `text`, which may use `names` (and pi, e); ValueError if it isn't
+    one, or is past the caps."""
+    if not isinstance(text, str):
+        if isinstance(text, (int, float)) and not isinstance(text, bool):
+            text = repr(float(text)) if isinstance(text, float) else str(text)
+        else:
+            raise TypeError(f"an expression is a string, not {text!r}")
+    if len(text) > LONGEST:
+        raise ValueError(f"an expression is at most {LONGEST} characters")
+    tokens, at = [], 0
+    while at < len(text.rstrip()):
+        m = TOKEN.match(text, at)
+        if not m:
+            raise ValueError(f"{text!r}: unexpected {text[at:].strip()[:1]!r}")
+        tokens.append((m.lastgroup, m.group(m.lastgroup)))
+        at = m.end()
+    tokens.append(("end", ""))
+    pos, depth, grouped = 0, 0, set()
+
+    def peek():
+        return tokens[pos]
+
+    def take():
+        nonlocal pos
+        pos += 1
+        return tokens[pos - 1]
+
+    def expect(op):
+        kind, value = take()
+        if value != op or kind != "op":
+            raise ValueError(f"{text!r}: expected {op!r}, found {value or 'the end'!r}")
+
+    def expression(rbp: int):
+        nonlocal depth
+        depth += 1
+        if depth > NESTING:
+            raise ValueError(f"{text!r} is nested too deep")
+        left = prefix(take())
+        while True:
+            kind, op = peek()
+            if kind == "op" and op in BINARY:
+                bp = BINARY[op]
+                if bp <= rbp:
+                    break
+                take()
+                right = expression(bp - 1 if bp == 40 else bp)  # powers to the right
+                op = "^" if op == "**" else op
+                if (
+                    op in ("+", "*")
+                    and isinstance(left, list)
+                    and left[0] == op
+                    and id(left) not in grouped
+                ):
+                    left = [*left, right]  # a + b + c: one node
+                else:
+                    left = [op, left, right]
+            elif kind in ("num", "name") or (kind == "op" and op == "("):
+                raise ValueError(f"{text!r}: an operator is missing before {op!r}")
+            else:
+                break
+        depth -= 1
+        return left
+
+    def prefix(token):
+        kind, value = token
+        if kind == "num":
+            n = float(value) if any(c in value for c in ".eE") else int(value)
+            if not cmv._number(n):
+                raise ValueError(f"{text!r}: {value} is not a finite number")
+            return n
+        if kind == "name":
+            if value in cmv.FUNCTIONS:
+                expect("(")
+                args = [expression(0)]
+                while peek() == ("op", ","):
+                    take()
+                    args.append(expression(0))
+                expect(")")
+                if len(args) != cmv.FUNCTIONS[value]:
+                    raise ValueError(
+                        f"{text!r}: {value} takes {cmv.FUNCTIONS[value]} argument(s), not {len(args)}"
+                    )
+                return [value, *args]
+            if peek() == ("op", "("):
+                raise ValueError(f"{text!r}: {value!r} is not a function it may call")
+            if value not in names and value not in cmv.CONSTANTS:
+                may = ", ".join([*names, *cmv.CONSTANTS])
+                raise ValueError(
+                    f"{text!r}: {value!r} is not a name it may use ({may})"
+                )
+            return value
+        if kind == "op" and value == "(":
+            inner = expression(0)
+            expect(")")
+            if isinstance(inner, list):
+                grouped.add(id(inner))
+            return inner
+        if kind == "op" and value in "+-":
+            operand = expression(UNARY)
+            if value == "+":
+                return operand
+            if cmv._number(operand):
+                return -operand
+            return ["neg", operand]
+        raise ValueError(f"{text!r}: unexpected {value or 'end'!r}")
+
+    tree = expression(0)
+    if peek()[0] != "end":
+        raise ValueError(f"{text!r}: unexpected {peek()[1]!r}")
+    try:
+        cmv.check_tree(tree, names, repr(text))
+    except cmv.Invalid as e:
+        raise ValueError(str(e)) from None
+    return tree
+
+
+CALLS = {
+    "sin": np.sin,
+    "cos": np.cos,
+    "tan": np.tan,
+    "asin": np.arcsin,
+    "acos": np.arccos,
+    "atan": np.arctan,
+    "sinh": np.sinh,
+    "cosh": np.cosh,
+    "tanh": np.tanh,
+    "exp": np.exp,
+    "ln": np.log,
+    "log": np.log10,
+    "sqrt": np.sqrt,
+    "abs": np.abs,
+    "floor": np.floor,
+    "ceil": np.ceil,
+    "sign": np.sign,
+    "atan2": np.arctan2,
+    "pow": np.power,
+    "min": np.minimum,
+    "max": np.maximum,
+}
+
+
+def evaluate(tree, env: dict) -> np.ndarray:
+    """A tree's value (arrays broadcast), NaN where it has none."""
+    with np.errstate(all="ignore"):
+        v = np.asarray(_eval(tree, env), float)
+    return np.where(np.isfinite(v), v, np.nan)
+
+
+def _eval(node, env):
+    if isinstance(node, str):
+        return {"pi": np.pi, "e": np.e}.get(node, env.get(node))
+    if not isinstance(node, list):
+        return float(node)
+    op, args = node[0], [_eval(a, env) for a in node[1:]]
+    if op == "+":
+        return sum(args[1:], args[0])
+    if op == "*":
+        out = args[0]
+        for a in args[1:]:
+            out = out * a
+        return out
+    if op == "-":
+        return args[0] - args[1]
+    if op == "/":
+        return np.divide(args[0], args[1])
+    if op == "^":
+        return np.power(np.asarray(args[0], float), args[1])
+    if op == "neg":
+        return -args[0]
+    return CALLS[op](*args)
+
+
+# ── declaring ───────────────────────────────────────────────────────────────────────────────
+def number(v) -> int | float:
+    """A plain number for the header: an int if it is one."""
+    v = float(v)
+    if not np.isfinite(v):
+        raise ValueError(f"{v} is not a finite number")
+    return int(v) if v.is_integer() and abs(v) < 2**53 else v
+
+
+def caller() -> str:
+    """Where in the scene file the declaring call is (file:line)."""
+    f = sys._getframe(2)
+    return f"{f.f_code.co_filename.rsplit('/', 1)[-1]}:{f.f_lineno}"
+
+
+def slider(
+    tracker,
+    min: float,
+    max: float,
+    label: str | None = None,
+    digits: int = 2,
+    name: str | None = None,
+):
+    """Declare a slider on `tracker` (a ValueTracker): the viewer drags it between `min` and
+    `max`, and live objects that use its `name` (by default its label) follow. Returns the
+    tracker."""
+    if not hasattr(tracker, "get_value"):
+        raise ValueError("a slider is declared on a ValueTracker")
+    name = name if name is not None else label
+    label = label if label is not None else name
+    if not (
+        isinstance(name, str) and cmv.NAME.fullmatch(name) and name not in cmv.RESERVED
+    ):
+        raise ValueError(
+            f"slider {name!r}: a name is a lowercase letter, then up to 15 lowercase letters, "
+            "digits or _, and not x, y, t, pi, e or a function (pass name=… if the label isn't one)"
+        )
+    if any(s["entry"]["name"] == name for s in SLIDERS):
+        raise ValueError(f"slider {name!r} is declared twice")
+    if len(SLIDERS) >= cmv.LIVE["sliders"]:
+        raise ValueError(f"a film has at most {cmv.LIVE['sliders']} sliders")
+    if len(label) > 40:
+        raise ValueError(f"slider {name!r}: its label is at most 40 characters")
+    lo, hi = number(min), number(max)
+    if not lo < hi:
+        raise ValueError(f"slider {name!r}: min < max")
+    if not (
+        isinstance(digits, int) and not isinstance(digits, bool) and 0 <= digits <= 6
+    ):
+        raise ValueError(f"slider {name!r}: digits are 0 to 6")
+    entry = {
+        "name": name,
+        "label": label,
+        "min": lo,
+        "max": hi,
+        "value": None,
+        "digits": digits,
+    }
+    SLIDERS.append({"tracker": tracker, "entry": entry, "done": False})
+    return tracker
+
+
+def live(
+    mobject: Mobject,
+    *,
+    axes,
+    at: Sequence[str] | None = None,
+    y: str | None = None,
+    xy: Sequence[str] | None = None,
+    area: str | None = None,
+    riemann: str | None = None,
+    x: Sequence[float] | None = None,
+    t: Sequence[float] | None = None,
+    n: str | int | None = None,
+    rule: str | None = None,
+    samples: int | None = None,
+    label: str = "",
+):
+    """Make `mobject` live: one of `at` (a point), `y` (a graph), `xy` (a parametric curve),
+    `area` or `riemann`, drawn on `axes`. Returns `mobject`."""
+    given = {
+        k: v
+        for k, v in {
+            "at": at,
+            "y": y,
+            "xy": xy,
+            "area": area,
+            "riemann": riemann,
+        }.items()
+        if v is not None
+    }
+    if len(given) != 1:
+        raise ValueError("a live object is one of at=, y=, xy=, area= or riemann=")
+    key, expr = next(iter(given.items()))
+    kind = {"at": "point", "y": "graph", "xy": "curve"}.get(key, key)
+    name = f"live {kind}{f' {label!r}' if label else ''} ({caller()})"
+    try:
+        entry = declare(kind, expr, x, t, n, rule, samples)
+    except ValueError as e:
+        raise ValueError(f"{name}: {e}") from None
+    if not isinstance(label, str) or len(label) > 200:
+        raise ValueError(f"{name}: a label is a string of at most 200 characters")
+    members = [m for m in mobject.get_family() if m.has_points()]
+    if kind != "riemann" and len(members) != 1:
+        raise ValueError(
+            f"{name}: a live {kind} is one mobject with points, not a group"
+        )
+    if len(LIVES) >= cmv.LIVE["live"]:
+        raise ValueError(f"a film has at most {cmv.LIVE['live']} live objects")
+    oid = mobject.__dict__.get(TAG)
+    if oid is None:
+        oid = add({"label": label, "move": False, "rotate": False, "scale": False})
+        tag(mobject, oid)
+    if any(e["entry"]["object"] == oid for e in LIVES):
+        raise ValueError(f"{name}: its object is live already")
+    # the header's order: object, part, kind, map, then the kind's own fields
+    entry = {"object": oid, "part": 0, "kind": kind, "map": None, **entry}
+    uses = sorted({s for s in names_in(entry) if s not in ("x", "t", *cmv.CONSTANTS)})
+    LIVES.append(
+        {
+            "mob": mobject,
+            "axes": axes,
+            "entry": entry,
+            "uses": uses,
+            "name": name,
+            "done": False,
+        }
+    )
+    return mobject
+
+
+def declare(kind, expr, x, t, n, rule, samples) -> dict:
+    """The kind's own fields of a live object's entry."""
+    sliders = [s["entry"]["name"] for s in SLIDERS]
+    own = [*sliders, cmv.VARIABLE[kind]] if cmv.VARIABLE[kind] else sliders
+    span = "t" if kind == "curve" else "x"
+    extra = {"x": x, "t": t, "n": n, "rule": rule, "samples": samples}
+    allowed = {
+        "point": (),
+        "graph": ("x", "samples"),
+        "curve": ("t", "samples"),
+        "area": ("x", "samples"),
+        "riemann": ("x", "n", "rule"),
+    }[kind]
+    if wrong := [k for k, v in extra.items() if v is not None and k not in allowed]:
+        raise ValueError(f"a {kind} doesn't take {', '.join(wrong)}")
+    if kind == "point":
+        if not (
+            isinstance(expr, Sequence) and not isinstance(expr, str) and len(expr) == 2
+        ):
+            raise ValueError("at= is (x expression, y expression)")
+        return {"at": [parse(e, sliders) for e in expr]}
+    r = extra[span]
+    if r is None:
+        raise ValueError(f"a {kind} needs its {span}=(lo, hi)")
+    lo, hi = (number(v) for v in r)
+    if not lo < hi:
+        raise ValueError(f"{span}=(lo, hi), lo < hi")
+    if kind == "riemann":
+        if n is None:
+            raise ValueError(
+                "a riemann needs n=, its rectangles (an expression of sliders)"
+            )
+        rule = "left" if rule is None else rule
+        if rule not in cmv.RULES:
+            raise ValueError(f"rule= is one of {', '.join(cmv.RULES)}")
+        return {
+            "x": [lo, hi],
+            "n": parse(n, sliders),
+            "rule": rule,
+            "y": parse(expr, own),
+        }
+    samples = SAMPLES[kind] if samples is None else samples
+    if not cmv._samples(samples):
+        raise ValueError("samples= is 2 to 10000")
+    if kind == "curve":
+        if not (
+            isinstance(expr, Sequence) and not isinstance(expr, str) and len(expr) == 2
+        ):
+            raise ValueError("xy= is (x expression, y expression)")
+        return {"t": [lo, hi], "samples": samples, "xy": [parse(e, own) for e in expr]}
+    return {"x": [lo, hi], "samples": samples, "y": parse(expr, own)}
+
+
+def names_in(entry: dict) -> set[str]:
+    """The names an entry's trees use."""
+    trees = [*entry.get("at", []), *entry.get("xy", [])]
+    trees += [entry[k] for k in ("y", "n") if k in entry]
+
+    def walk(node) -> set[str]:
+        if isinstance(node, str):
+            return {node}
+        if isinstance(node, list):
+            return set().union(*map(walk, node[1:]))
+        return set()
+
+    return set().union(*map(walk, trees))
+
+
+# ── at a section's end ──────────────────────────────────────────────────────────────────────
+def settle(update, records: dict[int, int], at: float) -> None:
+    """At the end of a section whose last frame is at `at` seconds: take the sliders' values
+    and the live objects' maps, and check the live objects against the scene. `update` runs the
+    scene's updaters; `records` is how many records each tagged object drew in that frame."""
+    sliders = [s for s in SLIDERS if not s["done"]]
+    for s in sliders:
+        e, value = s["entry"], float(s["tracker"].get_value())
+        if not e["min"] <= value <= e["max"]:
+            raise ValueError(
+                f"slider {e['name']!r}: its value where the film stops ({value:g}) is outside "
+                f"[{e['min']}, {e['max']}]"
+            )
+        e["value"], s["at"], s["done"] = number(value), at, True
+    mine = {s["entry"]["name"]: s for s in sliders}
+    for obj in [o for o in LIVES if not o["done"]]:
+        name, entry = obj["name"], obj["entry"]
+        if other := [u for u in obj["uses"] if u not in mine]:
+            raise ValueError(f"{name}: it uses slider {other[0]!r} of another section")
+        drawn = records.get(entry["object"], 0)
+        if drawn <= entry["part"]:
+            raise ValueError(f"{name}: it isn't drawn where its section ends")
+        entry["map"], size = affine(obj["axes"], name)
+        check(obj, [mine[u] for u in obj["uses"]], update, size)
+        obj["done"] = True
+
+
+def affine(axes, name: str) -> tuple[list[float], float]:
+    """The axes' map [ax, bx, cx, ay, by, cy] from `c2p`, and their size; ValueError if they are
+    not linear and flat."""
+    o, ux, uy = (np.asarray(axes.c2p(*p), float) for p in ((0, 0), (1, 0), (0, 1)))
+    a = np.array([ux - o, uy - o, o])  # rows: x's, y's and the origin's place
+    probe = [(2.5, -1.5), (-3.25, 2.75), (7.0, 5.0)]
+    for px, py in probe:
+        want = px * a[0] + py * a[1] + a[2]
+        got = np.asarray(axes.c2p(px, py), float)
+        if not np.allclose(got, want, rtol=1e-6, atol=1e-6):
+            raise ValueError(
+                f"{name}: its axes are not linear (log axes can't be live)"
+            )
+    if not np.isfinite(a).all() or np.abs(a[:, 2]).max() > 1e-6:
+        raise ValueError(f"{name}: its axes are not flat in the scene's plane (z = 0)")
+    m = [a[0, 0], a[1, 0], a[2, 0], a[0, 1], a[1, 1], a[2, 1]]
+    return [number(round(float(v), 8)) for v in m], max(axes.width, axes.height)
+
+
+def to_scene(m, x, y) -> np.ndarray:
+    return np.stack([m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5]], -1)
+
+
+def check(obj, sliders: list[dict], update, size: float) -> None:
+    """The mobject against its expression at 5 values of each slider it uses; the trackers are
+    put back (and the updaters run) after."""
+    tol = TOLERANCE * size
+    env = {s["entry"]["name"]: float(s["tracker"].get_value()) for s in SLIDERS}
+    trials = (
+        [(None, None)]
+        if not sliders
+        else [
+            (s, v)
+            for s in sliders
+            for v in np.linspace(s["entry"]["min"], s["entry"]["max"], VALUES)
+        ]
+    )
+    try:
+        for s, value in trials:
+            if s is not None:
+                s["tracker"].set_value(value)
+                update()
+                env = dict(env, **{s["entry"]["name"]: float(value)})
+            off = disagreement(obj, env)
+            if off > tol:
+                at = f" at {s['entry']['name']} = {value:g}" if s else ""
+                raise ValueError(
+                    f"{obj['name']}: the scene draws it {off:.3g} from its expression{at} "
+                    f"(more than {tol:.3g}, 1% of its axes' size)"
+                )
+    finally:
+        for s in sliders:
+            s["tracker"].set_value(s["entry"]["value"])
+        if sliders:
+            update()
+
+
+def shown(mob) -> list:
+    """The members of `mob` that draw something."""
+    return [
+        m
+        for m in mob.get_family()
+        if m.has_points()
+        and (
+            getattr(m, "get_fill_opacity", lambda: 1)() > 0
+            or getattr(m, "get_stroke_opacity", lambda: 1)() > 0
+        )
+    ]
+
+
+def disagreement(obj, env) -> float:
+    """How far (scene units) the mobject is from its expression at these slider values."""
+    e, mob = obj["entry"], obj["mob"]
+    m, kind = e["map"], e["kind"]
+    if kind == "point":
+        p = to_scene(m, *(evaluate(t, env) for t in e["at"]))
+        if not np.isfinite(p).all():
+            return np.inf
+        return float(np.linalg.norm(np.asarray(mob.get_center())[:2] - p))
+    if kind in ("graph", "curve"):
+        span = e["t"] if kind == "curve" else e["x"]
+        s = np.linspace(*span, e["samples"])
+        var = "t" if kind == "curve" else "x"
+        env = dict(env, **{var: s})
+        x, y = (
+            (evaluate(t, env) for t in e["xy"])
+            if kind == "curve"
+            else (s, evaluate(e["y"], env))
+        )
+        x, y = np.broadcast_to(x, s.shape), np.broadcast_to(y, s.shape)
+        mine = runs(to_scene(m, x, y))
+        theirs = polylines(shown(mob))
+        if not mine or not theirs:
+            return np.inf
+        return max(
+            farthest(np.concatenate(mine), theirs),
+            farthest(np.concatenate(theirs), mine),
+        )
+    members = shown(mob)
+    if not members:
+        return np.inf
+    pts = np.concatenate([np.asarray(x.points)[:, :2] for x in members])
+    box = np.r_[pts.min(0), pts.max(0)]
+    lo, hi = e["x"]
+    if kind == "area":
+        s = np.linspace(lo, hi, e["samples"])
+        y = np.broadcast_to(evaluate(e["y"], dict(env, x=s)), s.shape)
+        ok = np.isfinite(y)
+        xs, ys = np.r_[lo, s[ok], hi], np.r_[0, y[ok], 0]
+    else:
+        count = int(
+            np.clip(np.floor(np.nan_to_num(evaluate(e["n"], env), nan=1)), 1, 1000)
+        )
+        if count != len(members):
+            return np.inf
+        dx = (hi - lo) / count
+        left = lo + dx * np.arange(count)
+        at = left + {"left": 0, "right": dx, "mid": dx / 2}[e["rule"]]
+        h = np.nan_to_num(
+            np.broadcast_to(evaluate(e["y"], dict(env, x=at)), at.shape), nan=0
+        )
+        xs = np.r_[left, left + dx, left, left + dx]
+        ys = np.r_[np.zeros(2 * count), h, h]
+    q = to_scene(m, xs, ys)
+    return float(np.abs(np.r_[q.min(0), q.max(0)] - box).max())
+
+
+def runs(p: np.ndarray) -> list[np.ndarray]:
+    """A sampled path's runs of finite points (two or more each)."""
+    ok = np.isfinite(p).all(1)
+    edges = np.flatnonzero(np.diff(np.r_[0, ok.astype(int), 0]))
+    return [p[a:b] for a, b in zip(edges[::2], edges[1::2]) if b - a >= 2]
+
+
+def polylines(members, per: int = 8) -> list[np.ndarray]:
+    """Members' cubic paths sampled as polylines, one per subpath."""
+    t = np.linspace(0, 1, per + 1)
+    w = np.stack(
+        [(1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t**2, t**3]
+    )  # Bernstein
+    out = []
+    for mob in members:
+        for sub in mob.get_subpaths():
+            c = np.asarray(sub, float)[:, :2].reshape(
+                -1, 4, 2
+            )  # cubics' control points
+            if len(c):
+                out.append(np.einsum("kt,nkd->ntd", w, c).reshape(-1, 2))
+    return out
+
+
+def farthest(points: np.ndarray, lines: list[np.ndarray]) -> float:
+    """The largest distance from any of `points` to the nearest segment of `lines`."""
+    a = np.concatenate([seg[:-1] for seg in lines])
+    b = np.concatenate([seg[1:] for seg in lines])
+    d, ab = np.full(len(points), np.inf), b - a
+    len2 = np.maximum((ab**2).sum(1), 1e-18)
+    for i in range(0, len(points), 256):
+        p = points[i : i + 256, None, :]
+        u = np.clip(((p - a) * ab).sum(2) / len2, 0, 1)
+        d[i : i + 256] = np.sqrt((((a + u[..., None] * ab) - p) ** 2).sum(2)).min(1)
+    return float(d.max())
+
+
+def header(slides: list[list]) -> dict:
+    """The header's "sliders" and "live" (none if the film has neither)."""
+    if not SLIDERS and not LIVES:
+        return {}
+    sliders = []
+    for s in SLIDERS:
+        entry = dict(s["entry"])
+        if slides and s.get("done"):
+            section = next(
+                (
+                    i
+                    for i, (start, end, _) in enumerate(slides)
+                    if start <= s["at"] < end
+                ),
+                len(slides) - 1,
+            )
+            entry["section"] = section
+        sliders.append(entry)
+    return {"sliders": sliders, "live": [o["entry"] for o in LIVES]}
