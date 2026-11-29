@@ -622,8 +622,12 @@ def section_end(film) -> None:
     if any(not s["done"] for s in SLIDERS) or any(not o["done"] for o in LIVES):
         if frame < 0:
             raise ValueError("a live object's section has no frame")
+        # the objects' records in the section's last frame: the film holds it back until the
+        # next frame differs (it is not the recorder's yet)
+        last = film._pending
+        runs = owners(last[1])[1] if last is not None else ex.runs
         records = Counter()
-        for _, n, oid in ex.runs:  # the objects' records in the section's last frame
+        for _, n, oid in runs:
             records[oid] += n
         kept = keep([*scene.mobjects, *(s["tracker"] for s in SLIDERS)])
         try:

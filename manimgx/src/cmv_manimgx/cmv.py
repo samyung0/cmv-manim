@@ -90,6 +90,8 @@ tagged objects as the objects' note last had them, "objects": [{"id", …}, …]
     "live": [{"object", "part", "kind", "map", …}, …]
         object  a tagged object's id (in "objects"); part: which of its records (default 0); an
                 (object, part) at most once
+        hide    (optional) its other records, which the page hides while the live path shows
+                (a Riemann group's other rectangles): at most 1000 unique indexes, not part
         map     [ax, bx, cx, ay, by, cy]: the axes' affine map from math to scene units,
                 X = ax*x + bx*y + cx, Y = ay*x + by*y + cy, Z = 0
         kind    point    "at": [x tree, y tree]; the page moves the object by its change
@@ -616,7 +618,14 @@ def _check_video(
 
 
 # ── live objects: the header's "sliders" and "live" ─────────────────────────────────────────
-LIVE = {"sliders": 8, "live": 64, "nodes": 512, "depth": 32, "json": 32 << 10}
+LIVE = {
+    "sliders": 8,
+    "live": 64,
+    "hide": 1000,
+    "nodes": 512,
+    "depth": 32,
+    "json": 32 << 10,
+}
 NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 # Capy's graph CALLS: name -> arguments
 FUNCTIONS = {
@@ -769,6 +778,20 @@ def check_live(meta: dict) -> None:
             raise Invalid(f"{what} is not one of the film's objects")
         if not (isinstance(part, int) and not isinstance(part, bool) and part >= 0):
             raise Invalid(f"{what}'s part is not a record index")
+        hide = e.get("hide", [])
+        if not (
+            isinstance(hide, list)
+            and len(hide) <= LIVE["hide"]
+            and all(
+                isinstance(h, int) and not isinstance(h, bool) and h >= 0 for h in hide
+            )
+            and len(set(hide)) == len(hide)
+            and part not in hide
+        ):
+            raise Invalid(
+                f"{what}'s hide is not at most {LIVE['hide']} unique record indexes, "
+                "without its part"
+            )
         if (obj, part) in seen:
             raise Invalid(f"{what} draws object {obj}'s part {part} again")
         seen.add((obj, part))

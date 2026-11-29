@@ -448,6 +448,22 @@ def settle(update, records: dict[int, int], at: float) -> None:
         drawn = records.get(entry["object"], 0)
         if drawn <= entry["part"]:
             raise ValueError(f"{name}: it isn't drawn where its section ends")
+        if drawn > 1 and entry["kind"] != "point":
+            # its other records, which the live path replaces (a Riemann group's other
+            # rectangles, and the transparent copies `become` leaves it); a point is posed
+            # whole, so it keeps them
+            if drawn - 1 > cmv.LIVE["hide"]:
+                raise ValueError(
+                    f"{name}: it draws more than {cmv.LIVE['hide'] + 1} records"
+                )
+            hide = [p for p in range(drawn) if p != entry["part"]]
+            keys = list(entry)
+            at = keys.index("part") + 1
+            entry = obj["entry"] = {
+                **{k: entry[k] for k in keys[:at]},
+                "hide": hide,
+                **{k: entry[k] for k in keys[at:]},
+            }
         entry["map"], size = affine(obj["axes"], name)
         check(obj, [mine[u] for u in obj["uses"]], update, size)
         obj["done"] = True

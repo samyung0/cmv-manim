@@ -130,7 +130,7 @@ def test_a_film_with_every_kind_is_valid():
         {"object": 4, "kind": "area", "map": [1, 0, 0, 0, 1, 0], "x": [-2, 2],
          "samples": 400, "y": "x"},
         {"object": 5, "kind": "riemann", "map": [1, 0, 0, 0, 1, 0], "x": [-2, 2],
-         "n": ["floor", ["*", 4, "a"]], "rule": "mid", "y": "x"},
+         "n": ["floor", ["*", 4, "a"]], "rule": "mid", "y": "x", "hide": list(range(1, 1001))},
     ]  # fmt: skip
     meta = cmv.validate(film(lives=lives, slides=[[0, 1, "A"], [1, 2, "B"]]))
     assert len(meta["live"]) == 5
@@ -159,6 +159,10 @@ def test_a_film_with_every_kind_is_valid():
         ([SLIDER], [{**GRAPH, "y": ["eval", "x"]}], "not an operator"),
         ([SLIDER], [{**GRAPH, "kind": "riemann", "n": "x", "rule": "left"}], "'x'"),
         ([SLIDER], [{**GRAPH, "kind": "riemann", "n": 4, "rule": "trap"}], "rule"),
+        ([SLIDER], [{**GRAPH, "hide": [0, 1]}], "hide"),
+        ([SLIDER], [{**GRAPH, "hide": [1, 1]}], "hide"),
+        ([SLIDER], [{**GRAPH, "hide": [True]}], "hide"),
+        ([SLIDER], [{**GRAPH, "hide": list(range(1, 1002))}], "hide"),
         ([SLIDER], [{**GRAPH, "object": i} for i in range(1, 10)] * 8, "at most 64"),
         ([{**SLIDER, "name": LONG}], [{**GRAPH, "object": i, "y": ["+", *[LONG] * 500]}
                                       for i in range(1, 5)], "32768 bytes"),
@@ -234,6 +238,10 @@ def test_a_scene_with_every_kind_exports_its_live_objects(tmp_path):
         "curve",
     ]
     assert {e["object"] for e in meta["live"]} == {o["id"] for o in meta["objects"]}
+    # the Riemann group's 8 rectangles at a = 1.5: the live path replaces the first, and the
+    # page hides the other 7; the others draw one record each
+    assert meta["live"][1]["hide"] == list(range(1, 8))
+    assert not any("hide" in e for e in meta["live"][:1] + meta["live"][2:])
     assert meta["live"][0]["map"] == [0.75, 0, -3, 0, 0.66666667, 0]
 
 
