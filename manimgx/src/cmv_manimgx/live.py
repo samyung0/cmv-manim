@@ -559,13 +559,15 @@ def disagreement(obj, env) -> float:
             else (s, evaluate(e["y"], env))
         )
         x, y = np.broadcast_to(x, s.shape), np.broadcast_to(y, s.shape)
-        mine = runs(to_scene(m, x, y))
+        mine = runs(as_capy(to_scene(m, x, y), kind == "graph"))
         theirs = polylines(shown(mob))
         if not mine or not theirs:
             return np.inf
+        # what shows: each side's points in the frame against the other's whole path, so
+        # a graph's legs off the frame (toward an asymptote) don't count
         return max(
-            farthest(np.concatenate(mine), theirs),
-            farthest(np.concatenate(theirs), mine),
+            farthest(in_frame(np.concatenate(mine)), theirs),
+            farthest(in_frame(np.concatenate(theirs)), mine),
         )
     members = shown(mob)
     if not members:
@@ -595,6 +597,34 @@ def disagreement(obj, env) -> float:
         ys = np.r_[np.zeros(2 * count), h, h]
     q = to_scene(m, xs, ys)
     return float(np.abs(np.r_[q.min(0), q.max(0)] - box).max())
+
+
+# Capy's rules for a live path's samples (films/live.ts): past FAR scene units a sample has no
+# value, and a graph that leaps more than LEAP between samples breaks there (an asymptote).
+FAR = 100.0
+LEAP = 8.0
+
+
+def as_capy(p: np.ndarray, graph: bool) -> np.ndarray:
+    """Scene samples as Capy draws them: none past FAR; a graph broken where it leaps."""
+    p = np.array(p, float)
+    p[~(np.abs(p) <= FAR).all(1)] = np.nan
+    if graph:
+        for i in range(1, len(p)):
+            dy = p[i, 1] - p[i - 1, 1]
+            if abs(dy) > LEAP:
+                p[i if abs(p[i, 1]) > abs(p[i - 1, 1]) else i - 1] = np.nan
+    return p
+
+
+def in_frame(p: np.ndarray) -> np.ndarray:
+    """The points inside the scene's frame; one at least (the nearest), so a check has
+    something to measure."""
+    from manimgx import config
+
+    w, h = config.frame_width / 2, config.frame_height / 2
+    inside = (np.abs(p[:, 0]) <= w) & (np.abs(p[:, 1]) <= h)
+    return p[inside] if inside.any() else p
 
 
 def runs(p: np.ndarray) -> list[np.ndarray]:

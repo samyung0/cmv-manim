@@ -256,6 +256,35 @@ def test_a_live_object_that_disagrees_with_its_scene_fails_the_export(tmp_path):
     assert not (tmp_path / "film.cmv").exists()
 
 
+ASYMPTOTE = """
+from manimgx import *
+from cmv_manimgx import live, slider
+
+
+class Live(Scene):
+    def construct(self):
+        axes = Axes(x_range=[-4, 4, 1], y_range=[-3, 3, 1], x_length=10, y_length=5.6)
+        c = ValueTracker(0.5)
+        slider(c, -2, 2, label="c")
+        def hyperbola():
+            cv = c.get_value()
+            left = axes.plot(lambda x: 1 / (x - cv), x_range=[-4, cv - 1 / 12])
+            left.append_vectorized_mobject(axes.plot(lambda x: 1 / (x - cv), x_range=[cv + 1 / 12, 4]))
+            return left
+        curve = always_redraw(hyperbola)
+        live(curve, axes=axes, y="1/(x-c)", x=(-4, 4))
+        self.add(axes, curve)
+        self.wait(0.2)
+"""
+
+
+def test_a_graph_broken_at_its_asymptote_checks_against_what_shows(tmp_path):
+    # the expression's legs run far off the frame toward x = c; the scene's stop past its
+    # edge: only what shows is compared, with Capy's breaks (films/live.ts FAR, LEAP)
+    run = export(tmp_path, ASYMPTOTE)
+    assert run.returncode == 0, run.stderr
+
+
 # ── Capy's shared vectors (server/internal/cmvfile/testdata/live-vectors.json, copied) ──
 VECTORS = json.loads((Path(__file__).parent / "live-vectors.json").read_text())
 
