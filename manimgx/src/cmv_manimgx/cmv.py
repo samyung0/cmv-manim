@@ -100,6 +100,17 @@ tagged objects as the objects' note last had them, "objects": [{"id", …}, …]
                 area     between y = "y" and 0 over "x": [lo, hi], "samples"
                 riemann  "n" tree (sliders only; floored, clamped to 1–1000) rectangles over
                          "x": [lo, hi], each "rule" (left, right, mid) high, of the "y" tree
+                implicit "f" tree in x, y: F = 0 over "x", "y" ranges, "grid" [nx, ny] fine
+                         cells (2–200 each, 20000 in all)
+                field    "uv" [u, v trees] in x, y; "x", "y"; "arrows" [nx, ny] (1–30, both
+                         ends); "length" tree in r; "tip", "width" (scene units, 0 < · ≤ 10)
+                stream   "uv"; "x", "y" and "lines" [nx, ny] (60 in all): the starts; "dt" > 0,
+                         "steps" (1–200) Euler steps, stopping outside "box" [x0, x1, y0, y1]
+                surface  "z" tree in x, y over "x", "y"; "grid" [nx, ny] cells (1–100 each);
+                         optional "colormap" [lo, hi]; a 3D map
+                surface_uv "xyz" [3 trees] in u, v over "u", "v"; "grid"; "colormap"; 3D map
+        a surface's map is 12 numbers [ax, bx, cx, dx, ay, …, dz]: X = ax*x + bx*y + cx*z + dx;
+        a slider may not be named as its object's own r (field) or u, v (surface_uv)
       at most 64
     A tree is a finite number, a name (its kind's variable, a slider's name, pi or e) or
     [op, …args]: + and * with 2 or more args, - / ^ with 2, neg with 1, or a function: sin cos
