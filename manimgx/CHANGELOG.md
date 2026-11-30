@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `live()` for an implicit curve (`implicit=`), a vector field (`field=`, an
+  `ArrowVectorField`), streamlines (`stream=`, `StreamLines`), a surface z = f(x, y) (`z=`) and a
+  parametric surface (`xyz=`), on 2D or 3D axes (a 12-number map) or in scene units; each checked
+  against the scene at export, a surface's colormap too. `validate()` checks their rules.
+
 ## 0.3.0
 
 ### Added

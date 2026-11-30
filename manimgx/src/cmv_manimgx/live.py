@@ -17,6 +17,19 @@ infix (+ - * / ^ or **, unary minus, parentheses), numbers, pi, e, Capy's functi
     live(curve, axes=axes, xy=("cos(3*t+a)", "sin(2*t)"), t=(0, TAU))  a parametric curve
     live(area, axes=axes, area="a*sin(x)", x=(-2, 2))                  the area under a graph
     live(rects, axes=axes, riemann="a*sin(x)", x=(-2, 2), n="floor(4*a)+2", rule="left")
+    live(level, axes=axes, implicit="x^2+y^2-a", x=(-3, 3), y=(-2, 2), grid=(160, 120))
+    live(field, axes=None, field=("-y", "a*x"), x=(-4, 4), y=(-3, 3), arrows=(9, 7))
+    live(lines, axes=None, stream=("-y", "a*x"), x=(-4, 4), y=(-3, 3), lines=(9, 7),
+         box=(-7, 7, -6, 6))
+    live(surf, axes=axes3d, z="a*sin(x)*cos(y)", x=(-3, 3), y=(-3, 3), colormap=(-1, 1))
+    live(strip, axes=axes3d, xyz=("cos(u)", "sin(u)", "a*v"), u=(0, TAU), v=(-1, 1))
+
+A field (an ArrowVectorField), streamlines (StreamLines, noise_factor=0) or a parametric
+surface without axes is in scene units, as ManimGX's fields are; on axes, in theirs. Their arrows' length, tip and width
+are ManimGX's unless given (length= an expression of r, the vector's length in scene units).
+A surface is a Surface on ThreeDAxes, painted one colour or by height (set_fill_by_value of z:
+pass its colorscale's [lo, hi] as colormap=); Capy draws it as a plain mesh on its grid
+(by default the Surface's resolution), without its faces' edges.
 
 A slider and the live objects that use it belong to the section they are declared in. As that
 section ends, the exporter takes each slider's value (the film stops there), the axes' map from
@@ -39,6 +52,15 @@ from .interactive import TAG, add, tag
 SLIDERS: list[dict] = []  # declared, in order: {"tracker", "entry", "done"}
 LIVES: list[dict] = []  # {"mob", "axes", "entry", "uses", "name", "done"}
 SAMPLES = {"graph": 600, "curve": 600, "area": 400}
+IMPLICIT_GRID = (
+    160,
+    120,
+)  # pending Epo's sign-off: the report's 0.05 step on an 8×6 box
+# ManimGX's own: ArrowVectorField's length_func, an Arrow's tip and stroke (scene units),
+# StreamLines' dt and virtual_time
+LENGTH = "0.45/(1+exp(-r))"
+TIP, WIDTH = 0.35, 0.06
+DT, VIRTUAL_TIME = 0.05, 3
 VALUES = 5  # the values of each slider a live object is checked at
 TOLERANCE = 0.01  # of the axes' size
 
@@ -298,42 +320,87 @@ def live(
     xy: Sequence[str] | None = None,
     area: str | None = None,
     riemann: str | None = None,
+    implicit: str | None = None,
+    field: Sequence[str] | None = None,
+    stream: Sequence[str] | None = None,
+    z: str | None = None,
+    xyz: Sequence[str] | None = None,
     x: Sequence[float] | None = None,
     t: Sequence[float] | None = None,
+    u: Sequence[float] | None = None,
+    v: Sequence[float] | None = None,
     n: str | int | None = None,
     rule: str | None = None,
     samples: int | None = None,
+    grid: Sequence[int] | None = None,
+    arrows: Sequence[int] | None = None,
+    length: str | None = None,
+    tip: float | None = None,
+    width: float | None = None,
+    lines: Sequence[int] | None = None,
+    dt: float | None = None,
+    steps: int | None = None,
+    box: Sequence[float] | None = None,
+    colormap: Sequence[float] | None = None,
     label: str = "",
 ):
     """Make `mobject` live: one of `at` (a point), `y` (a graph), `xy` (a parametric curve),
-    `area` or `riemann`, drawn on `axes`. Returns `mobject`."""
-    given = {
+    `area`, `riemann`, `implicit` (F(x, y) = 0), `field` or `stream` (u, v), `z` (a surface
+    z = f(x, y)) or `xyz` (a surface in u, v), drawn on `axes` (None: scene units, for a field,
+    streamlines or a parametric surface). Returns `mobject`."""
+    others = {
         k: v
         for k, v in {
             "at": at,
-            "y": y,
             "xy": xy,
             "area": area,
             "riemann": riemann,
+            "implicit": implicit,
+            "field": field,
+            "stream": stream,
+            "z": z,
+            "xyz": xyz,
         }.items()
         if v is not None
     }
+    # y= is a graph's expression, or the y range of a kind that has one
+    y_range, y = (y, None) if others else (None, y)
+    given = {**({"y": y} if y is not None else {}), **others}
     if len(given) != 1:
-        raise ValueError("a live object is one of at=, y=, xy=, area= or riemann=")
+        raise ValueError(
+            "a live object is one of at=, y=, xy=, area=, riemann=, implicit=, field=, "
+            "stream=, z= or xyz="
+        )
     key, expr = next(iter(given.items()))
-    kind = {"at": "point", "y": "graph", "xy": "curve"}.get(key, key)
+    kind = {
+        "at": "point",
+        "y": "graph",
+        "xy": "curve",
+        "z": "surface",
+        "xyz": "surface_uv",
+    }.get(key, key)
     name = f"live {kind}{f' {label!r}' if label else ''} ({caller()})"
+    extra = {
+        "x": x, "y": y_range, "t": t, "u": u, "v": v, "n": n, "rule": rule,
+        "samples": samples, "grid": grid, "arrows": arrows, "length": length, "tip": tip,
+        "width": width, "lines": lines, "dt": dt, "steps": steps, "box": box,
+        "colormap": colormap,
+    }  # fmt: skip
     try:
-        entry = declare(kind, expr, x, t, n, rule, samples)
+        if axes is None and kind not in ("field", "stream", "surface_uv"):
+            raise ValueError("it needs its axes=")
+        entry = declare(kind, expr, extra, mobject)
     except ValueError as e:
         raise ValueError(f"{name}: {e}") from None
     if not isinstance(label, str) or len(label) > 200:
         raise ValueError(f"{name}: a label is a string of at most 200 characters")
     members = [m for m in mobject.get_family() if m.has_points()]
-    if kind != "riemann" and len(members) != 1:
+    if kind not in ("riemann", "field", "stream", "implicit") and len(members) != 1:
         raise ValueError(
             f"{name}: a live {kind} is one mobject with points, not a group"
         )
+    if kind in cmv.SURFACES:
+        paint(mobject, entry, name)
     if len(LIVES) >= cmv.LIVE["live"]:
         raise ValueError(f"a film has at most {cmv.LIVE['live']} live objects")
     oid = mobject.__dict__.get(TAG)
@@ -344,7 +411,8 @@ def live(
         raise ValueError(f"{name}: its object is live already")
     # the header's order: object, part, kind, map, then the kind's own fields
     entry = {"object": oid, "part": 0, "kind": kind, "map": None, **entry}
-    uses = sorted({s for s in names_in(entry) if s not in ("x", "t", *cmv.CONSTANTS)})
+    own = (*cmv.VARIABLES[kind], "r", *cmv.CONSTANTS)
+    uses = sorted({s for s in names_in(entry) if s not in own})
     LIVES.append(
         {
             "mob": mobject,
@@ -358,34 +426,59 @@ def live(
     return mobject
 
 
-def declare(kind, expr, x, t, n, rule, samples) -> dict:
+def declare(kind, expr, extra: dict, mobject) -> dict:
     """The kind's own fields of a live object's entry."""
     sliders = [s["entry"]["name"] for s in SLIDERS]
-    own = [*sliders, cmv.VARIABLE[kind]] if cmv.VARIABLE[kind] else sliders
-    span = "t" if kind == "curve" else "x"
-    extra = {"x": x, "t": t, "n": n, "rule": rule, "samples": samples}
+    own = [*cmv.VARIABLES[kind], *sliders]
     allowed = {
         "point": (),
         "graph": ("x", "samples"),
         "curve": ("t", "samples"),
         "area": ("x", "samples"),
         "riemann": ("x", "n", "rule"),
+        "implicit": ("x", "y", "grid"),
+        "field": ("x", "y", "arrows", "length", "tip", "width"),
+        "stream": ("x", "y", "lines", "dt", "steps", "box"),
+        "surface": ("x", "y", "grid", "colormap"),
+        "surface_uv": ("u", "v", "grid", "colormap"),
     }[kind]
     if wrong := [k for k, v in extra.items() if v is not None and k not in allowed]:
         raise ValueError(f"a {kind} doesn't take {', '.join(wrong)}")
-    if kind == "point":
+
+    def trees(n: int, names) -> list:
         if not (
-            isinstance(expr, Sequence) and not isinstance(expr, str) and len(expr) == 2
+            isinstance(expr, Sequence) and not isinstance(expr, str) and len(expr) == n
         ):
-            raise ValueError("at= is (x expression, y expression)")
-        return {"at": [parse(e, sliders) for e in expr]}
-    r = extra[span]
-    if r is None:
-        raise ValueError(f"a {kind} needs its {span}=(lo, hi)")
-    lo, hi = (number(v) for v in r)
-    if not lo < hi:
-        raise ValueError(f"{span}=(lo, hi), lo < hi")
+            raise ValueError(f"its expression is {n} expressions")
+        return [parse(e, names) for e in expr]
+
+    def span(key: str) -> list:
+        r = extra[key]
+        if r is None:
+            raise ValueError(f"a {kind} needs its {key}=(lo, hi)")
+        lo, hi = (number(v) for v in r)
+        if not lo < hi:
+            raise ValueError(f"{key}=(lo, hi), lo < hi")
+        return [lo, hi]
+
+    def pair(key: str, lo: int, hi: int, default=None) -> list:
+        g = extra[key] if extra[key] is not None else default
+        if g is None:
+            raise ValueError(f"a {kind} needs its {key}=(nx, ny)")
+        if not cmv._grid([*g], lo, hi):
+            raise ValueError(f"{key}= is two whole numbers, {lo} to {hi}")
+        return [int(n) for n in g]
+
+    if kind == "point":
+        return {"at": trees(2, sliders)}
+    if kind in cmv.RUNG4:
+        return declare_rung4(
+            kind, expr, extra, mobject, own, sliders, span, pair, trees
+        )
+    key = "t" if kind == "curve" else "x"
+    lo, hi = span(key)
     if kind == "riemann":
+        n, rule = extra["n"], extra["rule"]
         if n is None:
             raise ValueError(
                 "a riemann needs n=, its rectangles (an expression of sliders)"
@@ -399,22 +492,126 @@ def declare(kind, expr, x, t, n, rule, samples) -> dict:
             "rule": rule,
             "y": parse(expr, own),
         }
-    samples = SAMPLES[kind] if samples is None else samples
+    samples = SAMPLES[kind] if extra["samples"] is None else extra["samples"]
     if not cmv._samples(samples):
         raise ValueError("samples= is 2 to 10000")
     if kind == "curve":
-        if not (
-            isinstance(expr, Sequence) and not isinstance(expr, str) and len(expr) == 2
-        ):
-            raise ValueError("xy= is (x expression, y expression)")
-        return {"t": [lo, hi], "samples": samples, "xy": [parse(e, own) for e in expr]}
+        return {"t": [lo, hi], "samples": samples, "xy": trees(2, own)}
     return {"x": [lo, hi], "samples": samples, "y": parse(expr, own)}
+
+
+def declare_rung4(kind, expr, extra, mobject, own, sliders, span, pair, trees) -> dict:
+    """An implicit curve's, field's, streamlines' or surface's own fields."""
+    cap = cmv.LIVE
+    if kind == "implicit":
+        x, y = span("x"), span("y")
+        g = pair("grid", 2, cap["implicit_cells"], IMPLICIT_GRID)
+        if g[0] * g[1] > cap["implicit_grid"]:
+            raise ValueError(f"grid= has at most {cap['implicit_grid']} cells")
+        return {"x": x, "y": y, "grid": g, "f": parse(expr, own)}
+    if kind == "field":
+        x, y = span("x"), span("y")
+        arrow = next(
+            (m for m in mobject.get_family() if hasattr(m, "tip_length")), None
+        )
+        tip = (
+            extra["tip"]
+            if extra["tip"] is not None
+            else getattr(arrow, "tip_length", TIP)
+        )
+        width = extra["width"]
+        if width is None:
+            width = getattr(arrow, "initial_stroke_width", WIDTH * 100) / 100
+        for k, value in (("tip", tip), ("width", width)):
+            if not (cmv._number(value) and 0 < value <= cap["arrow_size"]):
+                raise ValueError(f"{k}= is above 0, at most {cap['arrow_size']}")
+        return {
+            "x": x,
+            "y": y,
+            "arrows": pair("arrows", 1, cap["arrows"]),
+            "uv": trees(2, own),
+            "length": parse(extra["length"] or LENGTH, ["r", *sliders]),
+            "tip": number(tip),
+            "width": number(width),
+        }
+    if kind == "stream":
+        x, y = span("x"), span("y")
+        g = pair("lines", 1, cap["lines"])
+        if g[0] * g[1] > cap["lines"]:
+            raise ValueError(f"lines= start at most {cap['lines']} lines")
+        dt = number(extra["dt"] if extra["dt"] is not None else DT)
+        # as StreamLines steps: its virtual_time over dt, and one more
+        virtual = getattr(mobject, "virtual_time", VIRTUAL_TIME)
+        steps = (
+            extra["steps"]
+            if extra["steps"] is not None
+            else int(np.ceil(virtual / dt)) + 1
+        )
+        if not dt > 0:
+            raise ValueError("dt= is above 0")
+        if not cmv._integer(steps, 1, cap["steps"]):
+            raise ValueError(f"steps= is 1 to {cap['steps']}")
+        b = extra["box"]
+        if b is None or len(b) != 4:
+            raise ValueError(
+                "a stream needs its box=(x0, x1, y0, y1), where its lines stop"
+            )
+        b = [number(v) for v in b]
+        if not (b[0] < b[1] and b[2] < b[3]):
+            raise ValueError("box=(x0, x1, y0, y1), x0 < x1, y0 < y1")
+        return {
+            "x": x,
+            "y": y,
+            "lines": g,
+            "uv": trees(2, own),
+            "dt": dt,
+            "steps": int(steps),
+            "box": b,
+        }
+    a, b = ("u", "v") if kind == "surface_uv" else ("x", "y")
+    ra, rb = span(a), span(b)
+    resolution = getattr(mobject, "resolution", None)
+    if isinstance(resolution, int):
+        resolution = (resolution, resolution)
+    g = pair("grid", 1, cap["surface_cells"], resolution)
+    entry = {a: ra, b: rb, "grid": g}
+    if extra["colormap"] is not None:
+        lo, hi = (number(c) for c in extra["colormap"])
+        if not lo < hi:
+            raise ValueError("colormap=(lo, hi), lo < hi")
+        entry["colormap"] = [lo, hi]
+    if kind == "surface":
+        entry["z"] = parse(expr, own)
+    else:
+        entry["xyz"] = trees(3, own)
+    return entry
+
+
+def paint(mob, entry: dict, name: str) -> None:
+    """A live surface's paint is one colour or set_fill_by_value's colormap (as colormap=
+    says): Capy keeps the record's paint and gives its own vertices only."""
+    p = mob.paint
+    if getattr(p, "colormap", False):
+        if "colormap" not in entry:
+            raise ValueError(
+                f"{name}: it is coloured by value: pass its colorscale's (lo, hi) as colormap="
+            )
+    elif "colormap" in entry:
+        raise ValueError(
+            f"{name}: colormap= is for a surface coloured by set_fill_by_value"
+        )
+    elif len(np.asarray(p.fill)) > 1:
+        raise ValueError(
+            f"{name}: a live surface is one colour or coloured by value, not per face "
+            "(a checkerboard): pass checkerboard_colors=False or set_fill_by_value"
+        )
 
 
 def names_in(entry: dict) -> set[str]:
     """The names an entry's trees use."""
-    trees = [*entry.get("at", []), *entry.get("xy", [])]
-    trees += [entry[k] for k in ("y", "n") if k in entry]
+    trees = [*entry.get("at", []), *entry.get("xy", []), *entry.get("uv", [])]
+    trees += [*entry.get("xyz", [])]
+    trees += [entry[k] for k in ("y", "n", "f", "length", "z") if k in entry]
 
     def walk(node) -> set[str]:
         if isinstance(node, str):
@@ -446,6 +643,8 @@ def settle(update, records: dict[int, int], at: float) -> None:
         if other := [u for u in obj["uses"] if u not in mine]:
             raise ValueError(f"{name}: it uses slider {other[0]!r} of another section")
         drawn = records.get(entry["object"], 0)
+        if entry["kind"] == "field":
+            entry["part"] = first_tip(obj["mob"], name)
         if drawn <= entry["part"]:
             raise ValueError(f"{name}: it isn't drawn where its section ends")
         if drawn > 1 and entry["kind"] != "point":
@@ -464,7 +663,18 @@ def settle(update, records: dict[int, int], at: float) -> None:
                 "hide": hide,
                 **{k: entry[k] for k in keys[at:]},
             }
-        entry["map"], size = affine(obj["axes"], name)
+        if obj["axes"] is None:  # a field, streamlines or a surface in scene units
+            from manimgx import config
+
+            three = entry["kind"] in cmv.SURFACES
+            entry["map"] = (
+                [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0] if three else [1, 0, 0, 0, 1, 0]
+            )
+            size = max(config.frame_width, config.frame_height)
+        elif entry["kind"] in cmv.SURFACES:
+            entry["map"], size = affine3(obj["axes"], name)
+        else:
+            entry["map"], size = affine(obj["axes"], name)
         check(obj, [mine[u] for u in obj["uses"]], update, size)
         obj["done"] = True
 
@@ -486,6 +696,39 @@ def affine(axes, name: str) -> tuple[list[float], float]:
         raise ValueError(f"{name}: its axes are not flat in the scene's plane (z = 0)")
     m = [a[0, 0], a[1, 0], a[2, 0], a[0, 1], a[1, 1], a[2, 1]]
     return [number(round(float(v), 8)) for v in m], max(axes.width, axes.height)
+
+
+def affine3(axes, name: str) -> tuple[list[float], float]:
+    """3D axes' map [ax, bx, cx, dx, ay, …, dz] from `c2p`, and their size; ValueError if they are
+    not linear."""
+    o = np.asarray(axes.c2p(0, 0, 0), float)
+    cols = [
+        np.asarray(axes.c2p(*p), float) - o for p in ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+    ]
+    a = np.column_stack([*cols, o])  # 3 × 4
+    for p in [(2.5, -1.5, 0.75), (-3.25, 2.75, -1.5), (7.0, 5.0, 3.0)]:
+        if not np.allclose(axes.c2p(*p), a @ [*p, 1], rtol=1e-6, atol=1e-6):
+            raise ValueError(
+                f"{name}: its axes are not linear (log axes can't be live)"
+            )
+    if not np.isfinite(a).all():
+        raise ValueError(f"{name}: its axes have no finite map")
+    size = max(axes.width, axes.height, getattr(axes, "depth", 0))
+    return [number(round(float(v), 8)) for v in a.ravel()], size
+
+
+def first_tip(mob, name: str) -> int:
+    """A field's first arrow tip among its records (members with points, in order): its
+    filled outline is the paint Capy draws every arrow in."""
+    from manimgx.mobjects.shapes import ArrowTip
+
+    members = [m for m in mob.get_family() if m.has_points()]
+    tip = next((i for i, m in enumerate(members) if isinstance(m, ArrowTip)), None)
+    if tip is None:
+        raise ValueError(
+            f"{name}: a live field is an ArrowVectorField, its arrows tipped"
+        )
+    return tip
 
 
 def to_scene(m, x, y) -> np.ndarray:
@@ -543,6 +786,14 @@ def disagreement(obj, env) -> float:
     """How far (scene units) the mobject is from its expression at these slider values."""
     e, mob = obj["entry"], obj["mob"]
     m, kind = e["map"], e["kind"]
+    if kind in cmv.RUNG4:
+        return {
+            "implicit": implicit_off,
+            "field": field_off,
+            "stream": stream_off,
+            "surface": surface_off,
+            "surface_uv": surface_off,
+        }[kind](obj, env)
     if kind == "point":
         p = to_scene(m, *(evaluate(t, env) for t in e["at"]))
         if not np.isfinite(p).all():
@@ -662,6 +913,202 @@ def farthest(points: np.ndarray, lines: list[np.ndarray]) -> float:
         u = np.clip(((p - a) * ab).sum(2) / len2, 0, 1)
         d[i : i + 256] = np.sqrt((((a + u[..., None] * ab) - p) ** 2).sum(2)).min(1)
     return float(d.max())
+
+
+def nearest(points: np.ndarray, cloud: np.ndarray) -> float:
+    """The largest distance from any of `points` to the nearest of `cloud`."""
+    d = np.full(len(points), np.inf)
+    for i in range(0, len(points), 256):
+        p = points[i : i + 256, None, :]
+        d[i : i + 256] = np.sqrt(((cloud[None] - p) ** 2).sum(2)).min(1)
+    return float(d.max()) if len(d) else 0.0
+
+
+def both_ways(mine: list[np.ndarray], theirs: list[np.ndarray]) -> float:
+    """Polylines against polylines, each side's points in the frame against the other side."""
+    if not mine and not theirs:
+        return 0.0  # neither draws anything
+    if not mine or not theirs:
+        return np.inf
+    return max(
+        farthest(in_frame(np.concatenate(mine)), theirs),
+        farthest(in_frame(np.concatenate(theirs)), mine),
+    )
+
+
+def implicit_off(obj, env) -> float:
+    """The curve the scene draws against F = 0's crossings of Capy's grid edges (the edges a
+    pole crosses left out, as Capy's tracing does)."""
+    e, m = obj["entry"], obj["entry"]["map"]
+    (x0, x1), (y0, y1), (nx, ny) = e["x"], e["y"], e["grid"]
+    X, Y = np.meshgrid(
+        np.linspace(x0, x1, nx + 1), np.linspace(y0, y1, ny + 1), indexing="ij"
+    )
+    F = np.broadcast_to(evaluate(e["f"], dict(env, x=X, y=Y)), X.shape)
+    found = []
+    for a, b, ax, ay, bx, by in (
+        (F[:-1], F[1:], X[:-1], Y[:-1], X[1:], Y[1:]),
+        (F[:, :-1], F[:, 1:], X[:, :-1], Y[:, :-1], X[:, 1:], Y[:, 1:]),
+    ):
+        with np.errstate(all="ignore"):
+            cross = np.isfinite(a) & np.isfinite(b) & ((a < 0) != (b < 0))
+            t = a[cross] / (a[cross] - b[cross])
+            px, py = (
+                ax[cross] + t * (bx[cross] - ax[cross]),
+                ay[cross] + t * (by[cross] - ay[cross]),
+            )
+            at = np.broadcast_to(evaluate(e["f"], dict(env, x=px, y=py)), px.shape)
+            keep = np.abs(at) <= np.maximum(np.abs(a[cross]), np.abs(b[cross])) / 4
+        found.append(np.stack([px[keep], py[keep]], 1))
+    p = as_capy(to_scene(m, *np.concatenate(found).T), False)
+    mine = p[np.isfinite(p).all(1)]
+    theirs = polylines(shown(obj["mob"]))
+    if not len(mine) and not theirs:
+        return 0.0
+    if not len(mine) or not theirs:
+        return np.inf
+    return max(
+        farthest(in_frame(mine), theirs),
+        nearest(in_frame(np.concatenate(theirs)), mine),
+    )
+
+
+def grid_points(lo: float, hi: float, n: int) -> np.ndarray:
+    """A field's n start points over [lo, hi], both ends (n = 1: lo)."""
+    return np.linspace(lo, hi, n) if n > 1 else np.array([lo])
+
+
+def field_off(obj, env) -> float:
+    """The scene's arrows' tails and points against the expression's (Capy's arrows)."""
+    from manimgx.mobjects.shapes import Arrow
+
+    e, m = obj["entry"], obj["entry"]["map"]
+    X, Y = np.meshgrid(
+        grid_points(*e["x"], e["arrows"][0]),
+        grid_points(*e["y"], e["arrows"][1]),
+        indexing="ij",
+    )
+    X, Y = X.ravel(), Y.ravel()
+    U, V = (np.broadcast_to(evaluate(t, dict(env, x=X, y=Y)), X.shape) for t in e["uv"])
+    wx, wy = m[0] * U + m[1] * V, m[3] * U + m[4] * V
+    r = np.hypot(wx, wy)
+    length = np.broadcast_to(evaluate(e["length"], dict(env, r=r)), r.shape)
+    ok = np.isfinite(r + length) & (r > 0) & (length > 0)
+    tail = to_scene(m, X, Y)
+    with np.errstate(all="ignore"):
+        head = tail + np.stack([wx, wy], 1) / r[:, None] * length[:, None]
+    mine = np.concatenate([tail[ok], head[ok]])
+    mine = mine[(np.abs(mine) <= FAR).all(1)]
+    arrows = [a for a in obj["mob"].get_family() if isinstance(a, Arrow)]
+    theirs = np.array(
+        [[*a.get_start()[:2]] for a in arrows] + [[*a.get_end()[:2]] for a in arrows]
+    ).reshape(-1, 2)
+    if not len(mine) and not len(theirs):
+        return 0.0
+    if not len(mine) or not len(theirs):
+        return np.inf
+    return max(nearest(in_frame(mine), theirs), nearest(in_frame(theirs), mine))
+
+
+def stream_off(obj, env) -> float:
+    """Each of the scene's lines against the expression's Euler line from the same start (both
+    in the starts' order, x then y), what shows of each against the other."""
+    e, m = obj["entry"], obj["entry"]["map"]
+    x0, x1, y0, y1 = e["box"]
+    theirs = [line for line in obj["mob"].get_family()[1:] if line.has_points()]
+    starts = [
+        (sx, sy)
+        for sx in grid_points(*e["x"], e["lines"][0])
+        for sy in grid_points(*e["y"], e["lines"][1])
+    ]
+    if len(theirs) != len(starts):
+        return np.inf
+    worst = 0.0
+    for (sx, sy), line in zip(starts, theirs):
+        p, points = np.array([sx, sy]), []
+        for _ in range(e["steps"] + 1):
+            if not (x0 <= p[0] <= x1 and y0 <= p[1] <= y1):
+                break
+            points.append(p)
+            u, v = (float(evaluate(t, dict(env, x=p[0], y=p[1]))) for t in e["uv"])
+            p = p + e["dt"] * np.array([u, v])
+        mine = runs(as_capy(to_scene(m, *np.array(points).T), False)) if points else []
+        worst = max(worst, both_ways(mine, polylines([line])))
+    return worst
+
+
+def surface_off(obj, env) -> float:
+    """The scene's surface samples against the expression (z = f(x, y): its height above
+    each sample; in u, v: at the Surface's own grid), and both meshes' boxes; with a colormap,
+    its colours' places along it."""
+    e, mob, name = obj["entry"], obj["mob"], obj["name"]
+    M = np.array(e["map"], float).reshape(3, 4)
+    P = np.asarray(mob.points, float)[:, :3]
+    if not len(P):
+        return np.inf
+    math = np.linalg.solve(M[:, :3], (P - M[:, 3]).T).T
+    if e["kind"] == "surface":
+        (x0, x1), (y0, y1) = e["x"], e["y"]
+        z = np.broadcast_to(
+            evaluate(e["z"], dict(env, x=math[:, 0], y=math[:, 1])), len(P)
+        )
+        eps = 1e-6 * (1 + max(abs(x0), abs(x1), abs(y0), abs(y1)))
+        inside = (math[:, 0] >= x0 - eps) & (math[:, 0] <= x1 + eps)
+        inside &= (math[:, 1] >= y0 - eps) & (math[:, 1] <= y1 + eps) & np.isfinite(z)
+        off = np.abs(math[inside, 2] - z[inside]) * np.linalg.norm(M[:, 2])
+        worst = float(off.max()) if inside.any() else np.inf
+    else:
+        res = getattr(mob, "resolution", None)
+        if res is None:
+            raise ValueError(f"{name}: a live surface_uv is a Surface")
+        nu, nv = (res, res) if isinstance(res, int) else res
+        U, V = np.meshgrid(
+            np.linspace(*mob.u_range[:2], nu + 1),
+            np.linspace(*mob.v_range[:2], nv + 1),
+            indexing="ij",
+        )
+        xyz = [
+            np.broadcast_to(evaluate(t, dict(env, u=U.ravel(), v=V.ravel())), U.size)
+            for t in e["xyz"]
+        ]
+        mine = (M @ np.vstack([*xyz, np.ones(U.size)])).T
+        if mine.shape != P.shape:
+            return np.inf
+        ok = np.isfinite(mine).all(1)
+        worst = (
+            float(np.linalg.norm(mine[ok] - P[ok], axis=1).max())
+            if ok.any()
+            else np.inf
+        )
+    # the boxes: the expression's grid, as Capy draws it, against the scene's samples
+    (a0, a1), (b0, b1) = (
+        (e["u"], e["v"]) if e["kind"] == "surface_uv" else (e["x"], e["y"])
+    )
+    nx, ny = e["grid"]
+    A, B = np.meshgrid(
+        np.linspace(a0, a1, nx + 1), np.linspace(b0, b1, ny + 1), indexing="ij"
+    )
+    A, B = A.ravel(), B.ravel()
+    if e["kind"] == "surface":
+        xyz = [A, B, np.broadcast_to(evaluate(e["z"], dict(env, x=A, y=B)), A.shape)]
+    else:
+        xyz = [
+            np.broadcast_to(evaluate(t, dict(env, u=A, v=B)), A.shape) for t in e["xyz"]
+        ]
+    grid = (M @ np.vstack([*xyz, np.ones(A.size)])).T
+    grid = grid[np.isfinite(grid).all(1) & (np.abs(grid) <= FAR).all(1)]
+    if not len(grid):
+        return np.inf
+    box = np.abs(np.r_[grid.min(0), grid.max(0)] - np.r_[P.min(0), P.max(0)]).max()
+    if "colormap" in e:
+        lo, hi = e["colormap"]
+        want = (0.5 + 255 * np.clip((math[:, 2] - lo) / (hi - lo), 0, 1)) / 256
+        uvs = getattr(mob, "uvs", None)
+        if uvs is None or np.abs(np.asarray(uvs)[:, 0] - want).max() > 2 / 256:
+            raise ValueError(
+                f"{name}: its colours are not set_fill_by_value's of z over colormap=({lo:g}, {hi:g})"
+            )
+    return max(worst, float(box))
 
 
 def header(slides: list[list]) -> dict:

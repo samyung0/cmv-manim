@@ -131,6 +131,21 @@ live(graph, axes=axes, y="a*sin(x)", x=(-4, 4))
 | a parametric curve | `live(curve, axes=axes, xy=("cos(3*t+a)", "sin(2*t)"), t=(0, TAU))` |
 | the area under a graph | `live(area, axes=axes, area="a*sin(x)", x=(-2, 2))` |
 | Riemann rectangles | `live(rects, axes=axes, riemann="a*sin(x)", x=(-2, 2), n="floor(4*a)+2", rule="left")` (`left`, `right` or `mid`) |
+| an implicit curve F(x, y) = 0 | `live(level, axes=axes, implicit="x^2+y^2-a", x=(-3, 3), y=(-3, 3), grid=(160, 120))` |
+| a vector field (`ArrowVectorField`) | `live(field, axes=None, field=("-y", "a*x"), x=(-5.5, 5.5), y=(-2.5, 2.5), arrows=(12, 6))` |
+| streamlines (`StreamLines`, `noise_factor=0`) | `live(lines, axes=None, stream=("y", "-a*x"), x=(-3, 3), y=(-2, 2), lines=(4, 3), box=(-4, 4, -3, 3))` |
+| a surface z = f(x, y) | `live(surf, axes=axes3d, z="a*sin(x)*cos(y)", x=(-3, 3), y=(-3, 3), colormap=(-1, 1))` |
+| a parametric surface | `live(strip, axes=None, xyz=("cos(u)", "sin(u)", "a*v"), u=(0, TAU), v=(-1, 1))` |
+
+- A field, streamlines or a parametric surface without axes is in scene units, as ManimGX's
+  fields take scene points. A field's arrows are ManimGX's unless given: `length=` (an
+  expression of `r`, the vector's length in scene units; `0.45/(1+exp(-r))`), `tip=`, `width=`;
+  Capy draws them all in the first arrow's colour. Streamlines step by Euler as `StreamLines`
+  does (`dt=`, `steps=`, by default its `virtual_time / dt + 1`) and stop at `box=`.
+- A surface is one colour or `set_fill_by_value` of z (pass its colorscale's range as
+  `colormap=`); Capy draws it as a plain mesh on `grid=` (by default the Surface's resolution),
+  without its faces' edges. Caps: an implicit grid 200 a side and 20,000 cells, 30×30 arrows,
+  60 streamlines of 200 steps, surfaces 100×100.
 
 - A slider and the live objects that use it belong to the section they are declared in: Capy
   shows the slider on that slide, where the film stops.
@@ -138,7 +153,8 @@ live(graph, axes=axes, y="a*sin(x)", x=(-4, 4))
   sliders' ranges: the scene's drawing must be within 1% of the axes' size of the expression's.
   A lambda and an expression that disagree fail the export, with the object's name.
 - The axes must be linear (no log axes) and flat; a film has at most 8 sliders and 64 live
-  objects. A live object is one mobject with points (a Riemann sum: a group of rectangles).
+  objects. A live object is one mobject with points (a Riemann sum, a field or streamlines: a
+  group).
 
 Files written for ManimGL (`from manimlib import *`, such as 3Blue1Brown's) don't run on ManimGX.
 

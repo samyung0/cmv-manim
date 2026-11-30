@@ -150,7 +150,7 @@ def test_a_film_with_every_kind_is_valid():
         ([{**SLIDER, "label": "x" * 41}], [], "label"),
         ([SLIDER], [{**GRAPH, "object": 10}], "film's objects"),
         ([SLIDER], [GRAPH, GRAPH], "again"),
-        ([SLIDER], [{**GRAPH, "kind": "surface"}], "kind"),
+        ([SLIDER], [{**GRAPH, "kind": "spiral"}], "kind"),
         ([SLIDER], [{**GRAPH, "map": [1, 0, 0]}], "map"),
         ([SLIDER], [{**GRAPH, "x": [4, -4]}], "range"),
         ([SLIDER], [{**GRAPH, "samples": 10001}], "samples"),
@@ -317,3 +317,81 @@ def test_the_byte_budget_is_counted_as_javascript_writes_json():
     assert cmv.js_size([{"label": "é", "x": [1.0, 2.5]}]) == len(
         '[{"label":"é","x":[1,2.5]}]'.encode()
     )
+
+
+# ── rungs 4 and 5: an implicit curve, a field, streamlines and surfaces ──
+RUNGS = """
+import numpy as np
+from manimgx import *
+from cmv_manimgx import live, slider
+
+
+class Live(ThreeDScene):
+    def construct(self):
+        self.next_section("Flat")
+        a = ValueTracker(1.0)
+        slider(a, 0.5, 2, label="a")
+        axes = Axes(x_range=[-3, 3, 1], y_range=[-3, 3, 1], x_length=6, y_length=6)
+        level = always_redraw(lambda: axes.plot_implicit_curve(
+            lambda x, y: x**2 + y**2 - a.get_value(), min_depth=7, max_quads=4000))
+        field = always_redraw(lambda: ArrowVectorField(
+            lambda p: np.array([-p[1], a.get_value() * p[0], 0]) / 2, color=BLUE,
+            x_range=[-5.5, 5.5, 1], y_range=[-2.5, 2.5, 1]))
+        lines = always_redraw(lambda: StreamLines(
+            lambda p: np.array([p[1], -a.get_value() * p[0], 0]), color=RED,
+            x_range=[-3, 3, 2], y_range=[-2, 2, 2], noise_factor=0, padding=1, virtual_time=2))
+        live(level, axes=axes, implicit="x^2 + y^2 - a", x=(-3, 3), y=(-3, 3), grid=(120, 120))
+        live(field, axes=None, field=("-y/2", "a*x/2"), x=(-5.5, 5.5), y=(-2.5, 2.5), arrows=(12, 6))
+        live(lines, axes=None, stream=("y", "-a*x"), x=(-3, 3), y=(-2, 2), lines=(4, 3), box=(-4, 4, -3, 3))
+        self.add(axes, level, field, lines)
+        self.wait(0.2)
+        self.next_section("Deep")
+        self.clear()
+        self.set_camera_orientation(phi=60 * DEGREES, theta=-45 * DEGREES)
+        b = ValueTracker(1.0)
+        slider(b, 0.5, 1.5, label="b")
+        three = ThreeDAxes(x_range=[-2, 2], y_range=[-2, 2], z_range=[-2, 2], x_length=4, y_length=4, z_length=4)
+        wave = always_redraw(lambda: Surface(
+            lambda u, v: three.c2p(u, v, b.get_value() * np.sin(u) * np.cos(v)),
+            u_range=[-2, 2], v_range=[-2, 2], resolution=(16, 16), checkerboard_colors=False
+        ).set_fill_by_value(three, colorscale=[(BLUE, -1.5), (YELLOW, 1.5)]))
+        ring = always_redraw(lambda: Surface(
+            lambda u, v: np.array([np.cos(u), np.sin(u), b.get_value() * v]),
+            u_range=[0, TAU], v_range=[-1, 1], resolution=(24, 4), checkerboard_colors=False))
+        live(wave, axes=three, z="b*sin(x)*cos(y)", x=(-2, 2), y=(-2, 2), colormap=(-1.5, 1.5))
+        live(ring, axes=None, xyz=("cos(u)", "sin(u)", "b*v"), u=(0, TAU), v=(-1, 1), grid=(48, 8))
+        self.add(three, wave, ring)
+        self.wait(0.2)
+"""
+
+
+def test_a_scene_with_every_new_kind_exports_its_live_objects(tmp_path):
+    run = export(tmp_path, RUNGS)
+    assert run.returncode == 0, run.stderr
+    meta = cmv.validate((tmp_path / "film.cmv").read_bytes())
+    kinds = {e["kind"]: e for e in meta["live"]}
+    assert list(kinds) == ["implicit", "field", "stream", "surface", "surface_uv"]
+    # a field draws in its first arrow's tip, hiding the rest: 72 arrows of two records
+    assert kinds["field"]["part"] == 1 and len(kinds["field"]["hide"]) == 143
+    assert kinds["field"]["length"] == parse("0.45/(1+exp(-r))", ["r"])
+    assert kinds["stream"]["steps"] == 41
+    assert kinds["surface"]["grid"] == [16, 16] and len(kinds["surface"]["map"]) == 12
+    assert kinds["surface_uv"]["map"] == [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (('field=("-y/2", "a*x/2")', 'field=("y/2", "a*x/2")'), "live field"),
+        (('stream=("y", "-a*x")', 'stream=("y", "-a*a*x")'), "live stream"),
+        (('z="b*sin(x)*cos(y)"', 'z="b*cos(x)*cos(y)"'), "live surface"),
+        (("colormap=(-1.5, 1.5)", "colormap=(-1, 1)"), "colormap="),
+        (("checkerboard_colors=False))", "))"), "checkerboard"),
+    ],
+)
+def test_a_new_kind_that_disagrees_with_its_scene_fails_the_export(
+    tmp_path, change, why
+):
+    run = export(tmp_path, RUNGS.replace(*change))
+    assert run.returncode != 0
+    assert why in run.stderr, run.stderr[-2000:]

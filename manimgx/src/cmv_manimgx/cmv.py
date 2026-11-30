@@ -627,6 +627,15 @@ LIVE = {
     "nodes": 512,
     "depth": 32,
     "json": 32 << 10,
+    # rungs 4 and 5 (pending Epo's sign-off): an implicit curve's fine cells, a field's
+    # arrows, streamlines and their steps, a surface's cells, an arrow's tip and width
+    "implicit_cells": 200,
+    "implicit_grid": 20000,
+    "arrows": 30,
+    "lines": 60,
+    "steps": 200,
+    "surface_cells": 100,
+    "arrow_size": 10,
 }
 NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 # Capy's graph CALLS: name -> arguments
@@ -654,8 +663,22 @@ OPERATORS = ("+", "-", "*", "/", "^", "neg")
 CONSTANTS = ("pi", "e")
 # names a slider may not take (as Capy's reader and server): variables, constants and ops
 RESERVED = {"x", "y", "t", *CONSTANTS, *OPERATORS, *FUNCTIONS}
-# each kind's own variable (its point "at" and a riemann's "n" have none)
-VARIABLE = {"point": None, "graph": "x", "curve": "t", "area": "x", "riemann": "x"}
+# each kind's own variables (its point "at" and a riemann's "n" have none; a field's
+# "length" has r)
+VARIABLES = {
+    "point": (),
+    "graph": ("x",),
+    "curve": ("t",),
+    "area": ("x",),
+    "riemann": ("x",),
+    "implicit": ("x", "y"),
+    "field": ("x", "y"),
+    "stream": ("x", "y"),
+    "surface": ("x", "y"),
+    "surface_uv": ("u", "v"),
+}
+SURFACES = ("surface", "surface_uv")
+RUNG4 = ("implicit", "field", "stream", *SURFACES)
 RULES = ("left", "right", "mid")
 
 
@@ -763,6 +786,18 @@ def _samples(v) -> bool:
     return _integer(v, 2, 10000)
 
 
+def _grid(v, lo: int, hi: int) -> bool:
+    return isinstance(v, list) and len(v) == 2 and all(_integer(n, lo, hi) for n in v)
+
+
+def _trees(e: dict, field: str, n: int, names, what: str) -> None:
+    v = e.get(field)
+    if not (isinstance(v, list) and len(v) == n):
+        raise Invalid(f"{what}'s {field} is not {n} trees")
+    for t in v:
+        check_tree(t, names, f"{what}'s {field}")
+
+
 def check_live(meta: dict) -> None:
     """Invalid unless the header's "sliders" and "live" (if any) keep every rule above."""
     if "sliders" not in meta and "live" not in meta:
@@ -836,12 +871,17 @@ def check_live(meta: dict) -> None:
         if (obj, part) in seen:
             raise Invalid(f"{what} draws object {obj}'s part {part} again")
         seen.add((obj, part))
-        if kind not in VARIABLE:
-            raise Invalid(f"live object {i}'s kind is not one of {', '.join(VARIABLE)}")
-        m = e.get("map")
-        if not (isinstance(m, list) and len(m) == 6 and all(map(_number, m))):
-            raise Invalid(f"{what}'s map is not six finite numbers")
-        own = [*names, VARIABLE[kind]] if VARIABLE[kind] else names
+        if kind not in VARIABLES:
+            raise Invalid(
+                f"live object {i}'s kind is not one of {', '.join(VARIABLES)}"
+            )
+        m, size = e.get("map"), 12 if kind in SURFACES else 6
+        if not (isinstance(m, list) and len(m) == size and all(map(_number, m))):
+            raise Invalid(f"{what}'s map is not {size} finite numbers")
+        own = [*VARIABLES[kind], *names]
+        if kind in RUNG4:
+            check_rung4(e, kind, own, names, what)
+            continue
         if kind == "point":
             at = e.get("at")
             if not (isinstance(at, list) and len(at) == 2):
@@ -866,3 +906,61 @@ def check_live(meta: dict) -> None:
                 check_tree(t, own, f"{what}'s xy")
         else:
             check_tree(e.get("y"), own, f"{what}'s y")
+
+
+def check_rung4(e: dict, kind: str, own: list, names: list, what: str) -> None:
+    """Invalid unless an implicit curve, a field, streamlines or a surface keeps its rules."""
+    a, b = ("u", "v") if kind == "surface_uv" else ("x", "y")
+    for span in (a, b):
+        if not _range(e.get(span)):
+            raise Invalid(f"{what}'s {span} is not a range [lo, hi], lo < hi")
+    if kind == "implicit":
+        g, cells = e.get("grid"), LIVE["implicit_cells"]
+        if not (_grid(g, 2, cells) and g[0] * g[1] <= LIVE["implicit_grid"]):
+            raise Invalid(
+                f"{what}'s grid is not 2 to {cells} cells each way, "
+                f"{LIVE['implicit_grid']} in all"
+            )
+        check_tree(e.get("f"), own, f"{what}'s f")
+    elif kind == "field":
+        if not _grid(e.get("arrows"), 1, LIVE["arrows"]):
+            raise Invalid(f"{what}'s arrows are not 1 to {LIVE['arrows']} each way")
+        for k in ("tip", "width"):
+            if not (_number(e.get(k)) and 0 < e[k] <= LIVE["arrow_size"]):
+                raise Invalid(
+                    f"{what}'s {k} is not above 0, at most {LIVE['arrow_size']}"
+                )
+        _trees(e, "uv", 2, own, what)
+        check_tree(e.get("length"), ["r", *names], f"{what}'s length")
+    elif kind == "stream":
+        g = e.get("lines")
+        if not (_grid(g, 1, LIVE["lines"]) and g[0] * g[1] <= LIVE["lines"]):
+            raise Invalid(f"{what}'s lines are not {LIVE['lines']} in all")
+        if not (_number(e.get("dt")) and e["dt"] > 0):
+            raise Invalid(f"{what}'s dt is not above 0")
+        if not _integer(e.get("steps"), 1, LIVE["steps"]):
+            raise Invalid(f"{what}'s steps are not 1 to {LIVE['steps']}")
+        box = e.get("box")
+        if not (
+            isinstance(box, list)
+            and len(box) == 4
+            and _range(box[:2])
+            and _range(box[2:])
+        ):
+            raise Invalid(f"{what}'s box is not [x0, x1, y0, y1]")
+        _trees(e, "uv", 2, own, what)
+    else:
+        if not _grid(e.get("grid"), 1, LIVE["surface_cells"]):
+            raise Invalid(
+                f"{what}'s grid is not 1 to {LIVE['surface_cells']} cells each way"
+            )
+        if "colormap" in e and not _range(e["colormap"]):
+            raise Invalid(f"{what}'s colormap is not a range [lo, hi], lo < hi")
+        if kind == "surface":
+            check_tree(e.get("z"), own, f"{what}'s z")
+        else:
+            _trees(e, "xyz", 3, own, what)
+    # r, u and v are not reserved names: a slider may take one where nothing reads it
+    mine = {"field": ("r",), "surface_uv": ("u", "v")}.get(kind, ())
+    if shadowed := [n for n in names if n in mine]:
+        raise Invalid(f"{what} has a slider named {shadowed[0]}, its own variable")
