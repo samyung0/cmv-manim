@@ -8,6 +8,13 @@
   `ArrowVectorField`), streamlines (`stream=`, `StreamLines`), a surface z = f(x, y) (`z=`) and a
   parametric surface (`xyz=`), on 2D or 3D axes (a 12-number map) or in scene units; each checked
   against the scene at export, a surface's colormap too. `validate()` checks their rules.
+- `live(…, style={…})`: a live object's fill and stroke colour (three expressions or
+  `gradient(colors, t, mix)`), opacities and stroke width from its sliders, a Riemann sum's and
+  a field's per rectangle or arrow; alone, a mobject's style. A two-colour Riemann sum and a
+  field coloured by length keep their colours. `live(number_mob, number="…", outputs={…})`: a
+  DecimalNumber written again from its characters' outlines, showing an expression of the
+  sliders and of other live objects' outputs (an area's or Riemann sum's signed size, a point's
+  x or y). Each checked against the scene at export; `validate()` checks the format's addendum 2.
 
 ## 0.3.0
 

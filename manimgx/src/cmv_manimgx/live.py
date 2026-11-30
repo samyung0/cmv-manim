@@ -46,8 +46,11 @@ from collections.abc import Sequence
 import numpy as np
 from manimgx import Mobject
 
-from . import cmv
+from . import cmv, styles
 from .interactive import TAG, add, tag
+from .styles import gradient, number
+
+__all__ = ["gradient", "live", "slider"]
 
 SLIDERS: list[dict] = []  # declared, in order: {"tracker", "entry", "done"}
 LIVES: list[dict] = []  # {"mob", "axes", "entry", "uses", "name", "done"}
@@ -250,14 +253,6 @@ def _eval(node, env):
 
 
 # ── declaring ───────────────────────────────────────────────────────────────────────────────
-def number(v) -> int | float:
-    """A plain number for the header: an int if it is one."""
-    v = float(v)
-    if not np.isfinite(v):
-        raise ValueError(f"{v} is not a finite number")
-    return int(v) if v.is_integer() and abs(v) < 2**53 else v
-
-
 def caller() -> str:
     """Where in the scene file the declaring call is (file:line)."""
     f = sys._getframe(2)
@@ -314,7 +309,7 @@ def slider(
 def live(
     mobject: Mobject,
     *,
-    axes,
+    axes=None,
     at: Sequence[str] | None = None,
     y: str | None = None,
     xy: Sequence[str] | None = None,
@@ -342,12 +337,18 @@ def live(
     steps: int | None = None,
     box: Sequence[float] | None = None,
     colormap: Sequence[float] | None = None,
+    number: str | None = None,
+    outputs: dict | None = None,
+    edge: Sequence[float] | None = None,
+    style: dict | None = None,
     label: str = "",
 ):
     """Make `mobject` live: one of `at` (a point), `y` (a graph), `xy` (a parametric curve),
     `area`, `riemann`, `implicit` (F(x, y) = 0), `field` or `stream` (u, v), `z` (a surface
-    z = f(x, y)) or `xyz` (a surface in u, v), drawn on `axes` (None: scene units, for a field,
-    streamlines or a parametric surface). Returns `mobject`."""
+    z = f(x, y)), `xyz` (a surface in u, v) or `number` (a DecimalNumber's value, reading the
+    sliders and `outputs`), drawn on `axes` (None: scene units, for a field, streamlines or a
+    parametric surface); `style` its colours, opacities and stroke width (styles.py), or
+    alone, a mobject's style. Returns `mobject`."""
     others = {
         k: v
         for k, v in {
@@ -360,16 +361,19 @@ def live(
             "stream": stream,
             "z": z,
             "xyz": xyz,
+            "number": number,
         }.items()
         if v is not None
     }
     # y= is a graph's expression, or the y range of a kind that has one
     y_range, y = (y, None) if others else (None, y)
     given = {**({"y": y} if y is not None else {}), **others}
+    if not given and style is not None:
+        given = {"style": None}
     if len(given) != 1:
         raise ValueError(
             "a live object is one of at=, y=, xy=, area=, riemann=, implicit=, field=, "
-            "stream=, z= or xyz="
+            "stream=, z=, xyz= or number=, or style= alone"
         )
     key, expr = next(iter(given.items()))
     kind = {
@@ -384,18 +388,30 @@ def live(
         "x": x, "y": y_range, "t": t, "u": u, "v": v, "n": n, "rule": rule,
         "samples": samples, "grid": grid, "arrows": arrows, "length": length, "tip": tip,
         "width": width, "lines": lines, "dt": dt, "steps": steps, "box": box,
-        "colormap": colormap,
+        "colormap": colormap, "outputs": outputs, "edge": edge,
     }  # fmt: skip
     try:
-        if axes is None and kind not in ("field", "stream", "surface_uv"):
+        if axes is None and kind not in (
+            "field",
+            "stream",
+            "surface_uv",
+            "number",
+            "style",
+        ):
             raise ValueError("it needs its axes=")
         entry = declare(kind, expr, extra, mobject)
+        if style is not None:
+            sliders = [s["entry"]["name"] for s in SLIDERS]
+            entry["style"] = styles.declare_style(style, kind, sliders, parse)
     except ValueError as e:
         raise ValueError(f"{name}: {e}") from None
     if not isinstance(label, str) or len(label) > 200:
         raise ValueError(f"{name}: a label is a string of at most 200 characters")
     members = [m for m in mobject.get_family() if m.has_points()]
-    if kind not in ("riemann", "field", "stream", "implicit") and len(members) != 1:
+    if (
+        kind not in ("riemann", "field", "stream", "implicit", "number")
+        and len(members) != 1
+    ):
         raise ValueError(
             f"{name}: a live {kind} is one mobject with points, not a group"
         )
@@ -410,9 +426,18 @@ def live(
     if any(e["entry"]["object"] == oid for e in LIVES):
         raise ValueError(f"{name}: its object is live already")
     # the header's order: object, part, kind, map, then the kind's own fields
-    entry = {"object": oid, "part": 0, "kind": kind, "map": None, **entry}
-    own = (*cmv.VARIABLES[kind], "r", *cmv.CONSTANTS)
-    uses = sorted({s for s in names_in(entry) if s not in own})
+    mapped = {} if kind in ("number", "style") else {"map": None}
+    entry = {"object": oid, "part": 0, "kind": kind, **mapped, **entry}
+    own = (*cmv.VARIABLES[kind], *cmv.ELEMENTS.get(kind, ()), "r", *cmv.CONSTANTS)
+    own += tuple(entry.get("from", {}))
+    uses = {s for s in names_in(entry) if s not in own}
+    for ref in entry.get(
+        "from", {}
+    ).values():  # a number reads its sources' sliders too
+        uses |= set(
+            next(o["uses"] for o in LIVES if o["entry"]["object"] == ref["object"])
+        )
+    uses = sorted(uses)
     LIVES.append(
         {
             "mob": mobject,
@@ -441,6 +466,8 @@ def declare(kind, expr, extra: dict, mobject) -> dict:
         "stream": ("x", "y", "lines", "dt", "steps", "box"),
         "surface": ("x", "y", "grid", "colormap"),
         "surface_uv": ("u", "v", "grid", "colormap"),
+        "number": ("outputs", "edge"),
+        "style": (),
     }[kind]
     if wrong := [k for k, v in extra.items() if v is not None and k not in allowed]:
         raise ValueError(f"a {kind} doesn't take {', '.join(wrong)}")
@@ -471,6 +498,28 @@ def declare(kind, expr, extra: dict, mobject) -> dict:
 
     if kind == "point":
         return {"at": trees(2, sliders)}
+    if kind == "style":
+        return {}
+    if kind == "number":
+        refs = {}
+        for out_name, (source, out) in (extra["outputs"] or {}).items():
+            oid = source.__dict__.get(TAG)
+            entry = next(
+                (o["entry"] for o in LIVES if o["entry"]["object"] == oid), None
+            )
+            if entry is None:
+                raise ValueError(
+                    f"outputs={out_name!r} names a mobject that isn't live (declare it first)"
+                )
+            if out not in cmv.OUTPUTS.get(entry["kind"], ()):
+                raise ValueError(f"a live {entry['kind']} has no output {out!r}")
+            refs[out_name] = {"object": oid, "part": entry["part"], "output": out}
+        if len(refs) > cmv.LIVE["from"]:
+            raise ValueError(f"a number reads at most {cmv.LIVE['from']} outputs")
+        e = styles.declare_number(
+            mobject, expr, extra["edge"], [*sliders, *refs], parse
+        )
+        return {**({"from": refs} if refs else {}), **e}
     if kind in cmv.RUNG4:
         return declare_rung4(
             kind, expr, extra, mobject, own, sliders, span, pair, trees
@@ -611,7 +660,11 @@ def names_in(entry: dict) -> set[str]:
     """The names an entry's trees use."""
     trees = [*entry.get("at", []), *entry.get("xy", []), *entry.get("uv", [])]
     trees += [*entry.get("xyz", [])]
-    trees += [entry[k] for k in ("y", "n", "f", "length", "z") if k in entry]
+    trees += [entry[k] for k in ("y", "n", "f", "length", "z", "value") if k in entry]
+    for key, v in entry.get("style", {}).items():
+        trees += (
+            [v["t"]] if isinstance(v, dict) else v if key in ("fill", "stroke") else [v]
+        )
 
     def walk(node) -> set[str]:
         if isinstance(node, str):
@@ -647,7 +700,8 @@ def settle(update, records: dict[int, int], at: float) -> None:
             entry["part"] = first_tip(obj["mob"], name)
         if drawn <= entry["part"]:
             raise ValueError(f"{name}: it isn't drawn where its section ends")
-        if drawn > 1 and entry["kind"] != "point":
+        obj["default"] = styles.default_style(entry, obj["mob"])
+        if drawn > 1 and entry["kind"] not in ("point", "style"):
             # its other records, which the live path replaces (a Riemann group's other
             # rectangles, and the transparent copies `become` leaves it); a point is posed
             # whole, so it keeps them
@@ -663,7 +717,19 @@ def settle(update, records: dict[int, int], at: float) -> None:
                 "hide": hide,
                 **{k: entry[k] for k in keys[at:]},
             }
-        if obj["axes"] is None:  # a field, streamlines or a surface in scene units
+        if entry["kind"] in ("number", "style"):  # in scene units, no map
+            from manimgx import config
+
+            size = max(config.frame_width, config.frame_height)
+            if entry["kind"] == "number":
+                num = [
+                    m
+                    for m in obj["mob"].get_family()
+                    if hasattr(m, "num_decimal_places")
+                ][-1]
+                point = num.get_critical_point([*entry["edge"], 0])
+                entry["anchor"] = [number(round(float(v), 6)) for v in point[:2]]
+        elif obj["axes"] is None:  # a field, streamlines or a surface in scene units
             from manimgx import config
 
             three = entry["kind"] in cmv.SURFACES
@@ -755,18 +821,117 @@ def check(obj, sliders: list[dict], update, size: float) -> None:
                 s["tracker"].set_value(value)
                 update()
                 env = dict(env, **{s["entry"]["name"]: float(value)})
-            off = disagreement(obj, env)
-            if off > tol:
-                at = f" at {s['entry']['name']} = {value:g}" if s else ""
-                raise ValueError(
-                    f"{obj['name']}: the scene draws it {off:.3g} from its expression{at} "
-                    f"(more than {tol:.3g}, 1% of its axes' size)"
+            at = f" at {s['entry']['name']} = {value:g}" if s else ""
+            if obj["entry"]["kind"] == "number":
+                if wrong := styles.number_off(obj, env, evaluate, sources(obj)):
+                    raise ValueError(f"{obj['name']}: {wrong}{at}")
+            elif obj["entry"]["kind"] != "style":
+                off = disagreement(obj, env)
+                if off > tol:
+                    raise ValueError(
+                        f"{obj['name']}: the scene draws it {off:.3g} from its expression{at} "
+                        f"(more than {tol:.3g}, 1% of its axes' size)"
+                    )
+            if wrong := style_off(obj, env):
+                if not obj.get("default"):
+                    raise ValueError(f"{obj['name']}: {wrong}{at}")
+                # the scene's colours aren't the gradient it was given: one paint, as before
+                drop_default(obj)
+                print(
+                    f"{obj['name']}: its colours aren't one gradient ({wrong}{at}); Capy draws "
+                    "it in its first record's paint (pass style= to colour it)",
+                    file=sys.stderr,
                 )
     finally:
         for s in sliders:
             s["tracker"].set_value(s["entry"]["value"])
         if sliders:
             update()
+
+
+def drop_default(obj) -> None:
+    """Take back the fill `default_style` gave a live object."""
+    e = obj["entry"]
+    del e["style"]["fill"]
+    if not e["style"]:
+        del e["style"]
+    obj["default"] = False
+
+
+def sources(obj) -> dict:
+    """A number's outputs by name: (the source's entry, its output)."""
+    return {
+        name: (
+            next(o["entry"] for o in LIVES if o["entry"]["object"] == ref["object"]),
+            ref["output"],
+        )
+        for name, ref in obj["entry"].get("from", {}).items()
+    }
+
+
+def style_off(obj, env) -> str | None:
+    """How the scene's paint disagrees with the live object's style here, if it does: its
+    part's for what reads no element variable, each Riemann rectangle's or arrow's for what
+    does (its i, n, x, y and r as Capy reads them)."""
+    e = obj["entry"]
+    style = e.get("style")
+    if not style:
+        return None
+    members = [m for m in obj["mob"].get_family() if m.has_points()]
+    each = styles.per_element(style, e["kind"])
+    if (part := e["part"]) < len(members):
+        uniform = [k for k in style if k not in each]
+        if uniform and (
+            wrong := styles.style_off(
+                style, styles.paint_of(members[part]), env, evaluate, uniform
+            )
+        ):
+            return wrong
+    if not each:
+        return None
+    for k, (paint, values) in enumerate(elements(obj, env)):
+        if wrong := styles.style_off(style, paint, dict(env, **values), evaluate, each):
+            return f"its element {k}'s {wrong.removeprefix('its ')}"
+    return None
+
+
+def elements(obj, env) -> list:
+    """A Riemann sum's rectangles or a field's arrows drawn, each its paint (a rectangle's, an
+    arrow tip's) and its element variables as Capy has them."""
+    e, mob = obj["entry"], obj["mob"]
+    if e["kind"] == "riemann":
+        rects = shown(mob)
+        n = float(evaluate(e["n"], env))
+        if not np.isfinite(n):
+            return []
+        count = int(np.clip(np.floor(n), 1, 1000))
+        lo, hi = e["x"]
+        w = (hi - lo) / count
+        out = []
+        for i, rect in enumerate(rects[:count]):
+            x = lo + (i + {"left": 0, "mid": 0.5, "right": 1}[e["rule"]]) * w
+            y = float(evaluate(e["y"], dict(env, x=x)))
+            out.append((styles.paint_of(rect), {"i": i, "n": count, "x": x, "y": y}))
+        return out
+    from manimgx.mobjects.shapes import Arrow, ArrowTip
+
+    m = e["map"]
+    arrows = [a for a in mob.get_family() if isinstance(a, Arrow)]
+    starts = [
+        (x, y)
+        for x in grid_points(*e["x"], e["arrows"][0])
+        for y in grid_points(*e["y"], e["arrows"][1])
+    ]
+    drawn = []
+    for (x, y), arrow in zip(starts, arrows):
+        u, v = (float(evaluate(t, dict(env, x=x, y=y))) for t in e["uv"])
+        r = float(np.hypot(m[0] * u + m[1] * v, m[3] * u + m[4] * v))
+        length = float(evaluate(e["length"], dict(env, r=r)))
+        if r > 0 and np.isfinite(r + length) and length > 0:
+            tip = next((t for t in arrow.get_family() if isinstance(t, ArrowTip)), None)
+            if tip is not None:
+                drawn.append((styles.paint_of(tip), {"x": x, "y": y, "r": r}))
+    return [(p, dict(vals, i=i, n=len(drawn))) for i, (p, vals) in enumerate(drawn)]
 
 
 def shown(mob) -> list:

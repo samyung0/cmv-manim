@@ -110,14 +110,29 @@ tagged objects as the objects' note last had them, "objects": [{"id", …}, …]
                          optional "colormap" [lo, hi]; a 3D map
                 surface_uv "xyz" [3 trees] in u, v over "u", "v"; "grid"; "colormap"; 3D map
         a surface's map is 12 numbers [ax, bx, cx, dx, ay, …, dz]: X = ax*x + bx*y + cx*z + dx;
+                style    no map; only "style": a part's style alone (sliders only)
+                number   no map, scene units: "value" tree in the sliders and the "from" names
+                         ({name: {"object", "part", "output": area|sum|x|y}}, at most 4,
+                         another live object's); "digits" (0–6), "sign", "commas" (Python's
+                         format); "gap"; "anchor" [x, y] its box's "edge" [-1|0|1, -1|0|1]
+                         point; "glyphs" {char: {"box": [w, h], "points": [x, y, …] from the
+                         box's lower left, 4 per cubic (1–256 cubics), "subpaths": [first, end,
+                         closed, …] (1–64)}} for 0–9 and -, and . , + as it needs them
+        a surface's map is 12 numbers [ax, bx, cx, dx, ay, …, dz]: X = ax*x + bx*y + cx*z + dx;
         a slider may not be named as its object's own r (field) or u, v (surface_uv)
+        style   (optional, any kind) "fill", "stroke": [r, g, b trees] in 0–1 or
+                {"stops": 2–16 [r, g, b], "t" tree, "mix": oklab|srgb}; "fill_opacity",
+                "stroke_opacity" trees (0–1); "stroke_width" tree (sliders only); a riemann's
+                trees may read i, n, x, y, a field's i, n, x, y, r (then no slider is named i
+                or n); a colormapped surface takes no fill or stroke
       at most 64
     A tree is a finite number, a name (its kind's variable, a slider's name, pi or e) or
     [op, …args]: + and * with 2 or more args, - / ^ with 2, neg with 1, or a function: sin cos
     tan asin acos atan sinh cosh tanh exp ln log (base 10) sqrt abs floor ceil sign with 1,
     atan2 pow min max with 2. At most 512 nodes (each number, name and array) and 32 deep (a
     leaf is 1 deep); the sliders' and live objects' JSON together at most 32 KiB, as JavaScript's
-    JSON.stringify writes it (UTF-8 bytes). A slider's name is none of the ops' or functions'.
+    JSON.stringify writes it (UTF-8 bytes), numbers' glyphs apart (at most 64 KiB together). A
+    slider's name is none of the ops' or functions'.
 """
 
 import json
@@ -647,6 +662,16 @@ LIVE = {
     "steps": 200,
     "surface_cells": 100,
     "arrow_size": 10,
+    # addendum 2 (pending Epo's sign-off): a gradient's stops, a number's from-names, a
+    # glyph's cubics and subpaths, every number's glyphs as JSON (apart from "json"), a
+    # glyph's box and points and a number's gap (scene units), its anchor (Capy's FAR)
+    "stops": 16,
+    "from": 4,
+    "glyph_cubics": 256,
+    "glyph_subpaths": 64,
+    "glyph_json": 64 << 10,
+    "glyph_size": 10,
+    "anchor": 100,
 }
 NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 # Capy's graph CALLS: name -> arguments
@@ -687,8 +712,17 @@ VARIABLES = {
     "stream": ("x", "y"),
     "surface": ("x", "y"),
     "surface_uv": ("u", "v"),
+    "style": (),
+    "number": (),
 }
 SURFACES = ("surface", "surface_uv")
+# a styled kind's element variables: a style tree that reads one is per element (a Riemann
+# rectangle's index, count, sample x and value; a field arrow's index, count, start and
+# vector length)
+ELEMENTS = {"riemann": ("i", "n", "x", "y"), "field": ("i", "n", "x", "y", "r")}
+MIXES = ("oklab", "srgb")
+OUTPUTS = {"area": ("area",), "riemann": ("sum",), "point": ("x", "y")}
+GLYPHS = "0123456789.-,+"
 RUNG4 = ("implicit", "field", "stream", *SURFACES)
 RULES = ("left", "right", "mid")
 
@@ -820,11 +854,21 @@ def check_live(meta: dict) -> None:
         raise Invalid(f"the sliders are not a list of at most {LIVE['sliders']}")
     if not isinstance(live, list) or len(live) > LIVE["live"]:
         raise Invalid(f"the live objects are not a list of at most {LIVE['live']}")
-    size = js_size(sliders) + js_size(live)
+    # a number's glyphs count apart
+    bare = [
+        {k: v for k, v in e.items() if k != "glyphs"} if isinstance(e, dict) else e
+        for e in live
+    ]
+    size = js_size(sliders) + js_size(bare)
     if size > LIVE["json"]:
         raise Invalid(
             f"the sliders and live objects take more than {LIVE['json']} bytes"
         )
+    glyphs = sum(
+        js_size(e["glyphs"]) for e in live if isinstance(e, dict) and "glyphs" in e
+    )
+    if glyphs > LIVE["glyph_json"]:
+        raise Invalid(f"the numbers' glyphs take more than {LIVE['glyph_json']} bytes")
     slides, names = len(meta.get("slides", [])), []
     for s in sliders:
         if not isinstance(s, dict):
@@ -887,9 +931,19 @@ def check_live(meta: dict) -> None:
                 f"live object {i}'s kind is not one of {', '.join(VARIABLES)}"
             )
         m, size = e.get("map"), 12 if kind in SURFACES else 6
-        if not (isinstance(m, list) and len(m) == size and all(map(_number, m))):
+        mapped = kind not in ("style", "number")
+        if mapped and not (
+            isinstance(m, list) and len(m) == size and all(map(_number, m))
+        ):
             raise Invalid(f"{what}'s map is not {size} finite numbers")
         own = [*VARIABLES[kind], *names]
+        if "style" in e or kind == "style":
+            check_style(e, kind, names, what)
+        if kind == "style":
+            continue
+        if kind == "number":
+            check_number(e, names, what)
+            continue
         if kind in RUNG4:
             check_rung4(e, kind, own, names, what)
             continue
@@ -917,6 +971,7 @@ def check_live(meta: dict) -> None:
                 check_tree(t, own, f"{what}'s xy")
         else:
             check_tree(e.get("y"), own, f"{what}'s y")
+    check_outputs(live)
 
 
 def check_rung4(e: dict, kind: str, own: list, names: list, what: str) -> None:
@@ -975,3 +1030,169 @@ def check_rung4(e: dict, kind: str, own: list, names: list, what: str) -> None:
     mine = {"field": ("r",), "surface_uv": ("u", "v")}.get(kind, ())
     if shadowed := [n for n in names if n in mine]:
         raise Invalid(f"{what} has a slider named {shadowed[0]}, its own variable")
+
+
+def check_style(e: dict, kind: str, names: list, what: str) -> None:
+    """Invalid unless a live object's style keeps addendum 2's rules: colours (three trees or
+    a gradient), opacities and a stroke width in the sliders, and its kind's element
+    variables but for the width."""
+    style = e.get("style")
+    if not isinstance(style, dict):
+        raise Invalid(f"{what} has no style object")
+    own = [*ELEMENTS.get(kind, ()), *names]
+    if kind in SURFACES and "colormap" in e and ("fill" in style or "stroke" in style):
+        raise Invalid(f"{what}: a surface coloured by its colormap keeps its colours")
+    for key in ("fill", "stroke"):
+        if key not in style:
+            continue
+        c = style[key]
+        if isinstance(c, list) and len(c) == 3:
+            for t in c:
+                check_tree(t, own, f"{what}'s {key}")
+        elif isinstance(c, dict):
+            if c.get("mix") not in MIXES:
+                raise Invalid(f"{what}'s {key} mixes neither in oklab nor in srgb")
+            stops = c.get("stops")
+            if not (
+                isinstance(stops, list)
+                and 2 <= len(stops) <= LIVE["stops"]
+                and all(
+                    isinstance(rgb, list)
+                    and len(rgb) == 3
+                    and all(_number(v) and 0 <= v <= 1 for v in rgb)
+                    for rgb in stops
+                )
+            ):
+                raise Invalid(
+                    f"{what}'s {key} has not 2 to {LIVE['stops']} stops of three numbers in 0-1"
+                )
+            check_tree(c.get("t"), own, f"{what}'s {key}")
+        else:
+            raise Invalid(f"{what}'s {key} is not three trees or a gradient")
+    for key in ("fill_opacity", "stroke_opacity"):
+        if key in style:
+            check_tree(style[key], own, f"{what}'s {key}")
+    if "stroke_width" in style:
+        check_tree(style["stroke_width"], names, f"{what}'s stroke_width")
+    if (
+        kind in ELEMENTS
+        and "style" in e
+        and (taken := [n for n in names if n in ("i", "n")])
+    ):
+        raise Invalid(f"{what} has a slider named {taken[0]}, its own variable")
+
+
+def check_number(e: dict, names: list, what: str) -> None:
+    """Invalid unless a number keeps addendum 2's rules: its value in the sliders and its
+    named outputs, its layout and the glyphs it may draw."""
+    own = list(names)
+    refs = e.get("from", {})
+    if not (isinstance(refs, dict) and len(refs) <= LIVE["from"]):
+        raise Invalid(f"{what}'s from is not up to {LIVE['from']} named outputs")
+    for name, ref in refs.items():
+        if not (NAME.fullmatch(name) and name not in RESERVED and name not in names):
+            raise Invalid(f"{what}'s from name {name!r} is not a free variable name")
+        if not (
+            isinstance(ref, dict)
+            and _number(ref.get("object"))
+            and _integer(ref.get("part", 0), 0, 2**32 - 1)
+            and ref.get("output") in ("area", "sum", "x", "y")
+        ):
+            raise Invalid(f"{what}'s from {name} is not an object, part and output")
+        own.append(name)
+    digits = e.get("digits")
+    if not _integer(digits, 0, 6):
+        raise Invalid(f"{what}'s digits are not 0 to 6")
+    if not (isinstance(e.get("sign"), bool) and isinstance(e.get("commas"), bool)):
+        raise Invalid(f"{what} has no sign and commas")
+    size = LIVE["glyph_size"]
+    if not (_number(e.get("gap")) and 0 <= e["gap"] <= size):
+        raise Invalid(f"{what}'s gap is not 0 to {size} units")
+    anchor = e.get("anchor")
+    if not (
+        isinstance(anchor, list)
+        and len(anchor) == 2
+        and all(_number(v) and abs(v) <= LIVE["anchor"] for v in anchor)
+    ):
+        raise Invalid(
+            f"{what} has no anchor of two numbers within {LIVE['anchor']} units"
+        )
+    edge = e.get("edge")
+    if not (
+        isinstance(edge, list)
+        and len(edge) == 2
+        and all(_integer(v, -1, 1) for v in edge)
+    ):
+        raise Invalid(f"{what}'s edge is not two of -1, 0 and 1")
+    glyphs = e.get("glyphs")
+    if not isinstance(glyphs, dict):
+        raise Invalid(f"{what} has no glyphs")
+    needed = "0123456789-" + "." * (digits > 0) + "," * e["commas"] + "+" * e["sign"]
+    if missing := [c for c in needed if c not in glyphs]:
+        raise Invalid(f"{what} has no glyph for {missing[0]!r}")
+    for c, g in glyphs.items():
+        if not (len(c) == 1 and c in GLYPHS):
+            raise Invalid(f"{what} has a glyph for {c!r}, not one of {GLYPHS}")
+        box = g.get("box") if isinstance(g, dict) else None
+        if not (
+            isinstance(box, list)
+            and len(box) == 2
+            and all(_number(v) and 0 <= v <= size for v in box)
+        ):
+            raise Invalid(f"{what}'s glyph {c!r} has no box of two sizes")
+        points, subpaths = g.get("points"), g.get("subpaths")
+        cubics = len(points) // 8 if isinstance(points, list) else 0
+        if not (
+            isinstance(points, list)
+            and len(points) % 8 == 0
+            and 1 <= cubics <= LIVE["glyph_cubics"]
+            and all(_number(v) and abs(v) <= size for v in points)
+        ):
+            raise Invalid(
+                f"{what}'s glyph {c!r} is not 1 to {LIVE['glyph_cubics']} cubics within {size} units"
+            )
+        if not (
+            isinstance(subpaths, list)
+            and len(subpaths) % 3 == 0
+            and 1 <= len(subpaths) // 3 <= LIVE["glyph_subpaths"]
+        ):
+            raise Invalid(
+                f"{what}'s glyph {c!r} has not 1 to {LIVE['glyph_subpaths']} subpaths"
+            )
+        for k in range(0, len(subpaths), 3):
+            first, end, closed = subpaths[k : k + 3]
+            if not (
+                _integer(first, 0, cubics - 1)
+                and _integer(end, 0, cubics)
+                and end > first
+                and _integer(closed, 0, 1)
+            ):
+                raise Invalid(
+                    f"{what}'s glyph {c!r} has a subpath that isn't [first, end, closed]"
+                )
+    check_tree(e.get("value"), own, f"{what}'s value")
+
+
+def check_outputs(live: list) -> None:
+    """Invalid unless every output a number reads is another live object's, of a kind that
+    has it."""
+    for i, e in enumerate(live):
+        if e.get("kind") != "number":
+            continue
+        for name, ref in e.get("from", {}).items():
+            source = next(
+                (
+                    s
+                    for j, s in enumerate(live)
+                    if j != i
+                    and s.get("object") == ref["object"]
+                    and s.get("part", 0) == ref.get("part", 0)
+                ),
+                None,
+            )
+            if source is None or ref["output"] not in OUTPUTS.get(
+                source.get("kind"), ()
+            ):
+                raise Invalid(
+                    f"live object {i} reads {name} from no live object with output {ref['output']}"
+                )

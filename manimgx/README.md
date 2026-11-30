@@ -140,12 +140,32 @@ live(graph, axes=axes, y="a*sin(x)", x=(-4, 4))
 - A field, streamlines or a parametric surface without axes is in scene units, as ManimGX's
   fields take scene points. A field's arrows are ManimGX's unless given: `length=` (an
   expression of `r`, the vector's length in scene units; `0.45/(1+exp(-r))`), `tip=`, `width=`;
-  Capy draws them all in the first arrow's colour. Streamlines step by Euler as `StreamLines`
+  Capy draws them all in the first arrow's colour unless a style colours each (a field coloured
+  by length gets that style). Streamlines step by Euler as `StreamLines`
   does (`dt=`, `steps=`, by default its `virtual_time / dt + 1`) and stop at `box=`.
 - A surface is one colour or `set_fill_by_value` of z (pass its colorscale's range as
   `colormap=`); Capy draws it as a plain mesh on `grid=` (by default the Surface's resolution),
   without its faces' edges. Caps: an implicit grid 200 a side and 20,000 cells, 30×30 arrows,
   60 streamlines of 200 steps, surfaces 100×100.
+
+Styles and numbers (`styles.py` has the details):
+
+| | |
+|---|---|
+| a style | `live(graph, axes=axes, y="a*x", x=(0, 2), style={"stroke": gradient((BLUE, RED), "a/2"), "stroke_width": "2 + 4*a"})` |
+| a style per rectangle or arrow | `live(rects, …, riemann=…, style={"fill": gradient((BLUE, YELLOW), "i/max(n-1, 1)")})` (`i`, `n`, `x`, `y`; a field's also `r`) |
+| a style alone | `live(circle, style={"fill_opacity": "a/2", "fill": ("a/2", "0.4", "1 - a/2")})` |
+| a number | `live(value, number="a")` (a `DecimalNumber`; `edge=` where its updater keeps it, by default its `edge_to_fix`) |
+| a number showing an output | `live(total, number="s", outputs={"s": (area, "area")})` (`"area"`, `"sum"` of a Riemann sum, a point's `"x"` or `"y"`) |
+
+- A style's colours are three expressions (red, green, blue in 0–1) or `gradient(colors, t,
+  mix="oklab")`; opacities are 0–1; `stroke_width` is ManimGX's and reads only sliders. Each
+  is checked against the scene's paint at the same slider values. A Riemann sum of two colours
+  (`color=(A, B)`) and a field coloured by length keep their colours without one.
+- A number is drawn again from its characters' outlines, stored at the size the scene shows
+  it (0–9, the minus, and the point, comma and plus it may need); it has no unit, ellipsis or
+  background rectangle. Caps: 16 gradient stops, 4 outputs, 256 cubics a character, 64 KiB of
+  outlines a film.
 
 - A slider and the live objects that use it belong to the section they are declared in: Capy
   shows the slider on that slide, where the film stops.

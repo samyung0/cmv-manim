@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import manimgx as m
+import numpy as np
 import pytest
 from test_validate import drawn, video
 
@@ -395,3 +396,126 @@ def test_a_new_kind_that_disagrees_with_its_scene_fails_the_export(
     run = export(tmp_path, RUNGS.replace(*change))
     assert run.returncode != 0
     assert why in run.stderr, run.stderr[-2000:]
+
+
+# ── addendum 2: styles and numbers ──
+STYLES = """
+import numpy as np
+from manimgx import *
+from cmv_manimgx import live, slider
+
+
+class Live(Scene):
+    def construct(self):
+        a = ValueTracker(1.0)
+        slider(a, 0.5, 2, label="a")
+        m = ValueTracker(6)
+        slider(m, 2, 20, label="n", name="m", digits=0)
+        axes = Axes(x_range=[-0.5, 3.5, 1], y_range=[-0.5, 2.5, 1], x_length=6, y_length=4)
+        f = axes.plot(lambda x: 1 + x / 3, x_range=[0, 3])
+        def rects():
+            dx = 3 / np.floor(m.get_value())
+            return axes.get_riemann_rectangles(f, x_range=[0, 3 - dx / 2], dx=dx, color=(BLUE, YELLOW))
+        bars = always_redraw(rects)
+        line = always_redraw(lambda: axes.plot(lambda x: a.get_value() * x, x_range=[0, 2]))
+        area = always_redraw(lambda: axes.get_area(line, x_range=(0, 2), opacity=a.get_value() / 2))
+        ring = always_redraw(lambda: Circle(radius=0.5, stroke_width=2 * a.get_value()).shift(RIGHT * 4))
+        value = always_redraw(lambda: DecimalNumber(2 * a.get_value(), num_decimal_places=2).to_corner(UR))
+        field = always_redraw(lambda: ArrowVectorField(
+            lambda p: np.array([-p[1], a.get_value() * p[0], 0]) / 2, x_range=[-5.5, 5.5, 1], y_range=[-2.5, 2.5, 1]))
+        live(bars, axes=axes, riemann="1 + x/3", x=(0, 3), n="floor(m)")
+        live(area, axes=axes, area="a*x", x=(0, 2), style={"fill_opacity": "a/2"})
+        live(ring, style={"stroke_width": "2*a"})
+        live(value, number="s", outputs={"s": (area, "area")}, edge=UR)  # to_corner keeps UR
+        live(field, field=("-y/2", "a*x/2"), x=(-5.5, 5.5), y=(-2.5, 2.5), arrows=(12, 6))
+        self.add(axes, f, bars, line, area, ring, value, field)
+        self.wait(0.2)
+"""
+
+
+def test_styles_and_numbers_export_with_the_scenes_own_colours(tmp_path):
+    run = export(tmp_path, STYLES)
+    assert run.returncode == 0, run.stderr
+    meta = cmv.validate((tmp_path / "film.cmv").read_bytes())
+    riemann, area, ring, value, field = meta["live"]
+    # the Riemann sum's two colours and the field's by length, recorded as gradients
+    fill = riemann["style"]["fill"]
+    assert fill["mix"] == "oklab" and fill["stops"] == [
+        [round(c, 6) for c in m.BLUE.to_rgb()],
+        [round(c, 6) for c in m.YELLOW.to_rgb()],
+    ]
+    assert (
+        field["style"]["fill"]["mix"] == "srgb"
+        and len(field["style"]["fill"]["stops"]) == 4
+    )
+    assert area["style"] == {"fill_opacity": ["/", "a", 2]}
+    assert ring["kind"] == "style" and "map" not in ring and "hide" not in ring
+    # the number reads the area's size, drawn in its first record, its others hidden
+    assert value["from"] == {
+        "s": {"object": area["object"], "part": 0, "output": "area"}
+    }
+    assert value["value"] == "s" and value["digits"] == 2 and value["edge"] == [1, 1]
+    assert value["hide"] == [1, 2, 3] and set(value["glyphs"]) == set("0123456789-.,")
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (
+            ('style={"fill_opacity": "a/2"}', 'style={"fill_opacity": "a/3"}'),
+            "fill_opacity",
+        ),
+        (
+            ('style={"stroke_width": "2*a"}', 'style={"stroke_width": "3*a"}'),
+            "stroke_width",
+        ),
+        (("DecimalNumber(2 * a", "DecimalNumber(3 * a"), "live number"),
+    ],
+)
+def test_a_style_or_number_that_disagrees_with_its_scene_fails_the_export(
+    tmp_path, change, why
+):
+    run = export(tmp_path, STYLES.replace(*change))
+    assert run.returncode != 0
+    assert why in run.stderr, run.stderr[-2000:]
+
+
+def test_gradients_mix_as_manimgx_does():
+    from cmv_manimgx.styles import gradient_at
+
+    stops = [m.BLUE.to_rgb(), m.GREEN.to_rgb(), m.YELLOW.to_rgb()]
+    for k, c in enumerate(m.color_gradient([m.BLUE, m.GREEN, m.YELLOW], 7)):
+        assert np.allclose(gradient_at(stops, "oklab", k / 6), c.to_rgb(), atol=1e-6)
+
+
+def test_numbers_are_written_as_capy_writes_them():
+    from cmv_manimgx.styles import number_text
+
+    e = {"digits": 2, "sign": False, "commas": True}
+    assert [number_text(v, e) for v in (0.125, -0.004, 1234567.891, float("nan"))] == [
+        "0.12",
+        "0.00",
+        "1,234,567.89",
+        None,
+    ]
+
+
+def test_a_number_kept_at_another_edge_than_its_scene_fails_the_export(tmp_path):
+    run = export(tmp_path, STYLES.replace(", edge=UR)", ")"))
+    assert run.returncode != 0
+    assert "where Capy lays it out" in run.stderr, run.stderr[-2000:]
+
+
+def test_a_riemann_sum_whose_colours_are_no_gradient_keeps_one_paint(tmp_path):
+    # SCENE's sum goes below the axis, where show_signed_area inverts a rectangle's colour
+    run = export(tmp_path, SCENE)
+    assert run.returncode == 0, run.stderr
+    assert "its colours aren't one gradient" in run.stderr
+    meta = cmv.validate((tmp_path / "film.cmv").read_bytes())
+    assert "style" not in meta["live"][1]
+    # three colours aren't the two-colour gradient the exporter guesses: pass style= for them
+    run = export(
+        tmp_path, STYLES.replace("color=(BLUE, YELLOW)", "color=(BLUE, GREEN, YELLOW)")
+    )
+    assert run.returncode == 0, run.stderr
+    assert "style" not in cmv.validate((tmp_path / "film.cmv").read_bytes())["live"][0]
