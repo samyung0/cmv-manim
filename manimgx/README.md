@@ -44,7 +44,8 @@ cmv-manimgx validate my-scene.cmv
 
 Both play the film in Capy's own film player, the same page a Capy user gets: its bar, slides,
 sliders, grabbable objects and the fractals it draws. They follow `manimgx preview` and `manimgx
-inspect`: what a command writes goes to stdout, one line per file; errors go to stderr; exit 0 on
+inspect`: what a command writes goes to stdout, one line per file, then its report (`inspect`:
+a caption per frame); errors go to stderr; exit 0 on
 success, 1 when the scene or film fails, 2 when the command is wrong.
 
 ```bash

@@ -77,6 +77,8 @@ def settings(given: list[str], sliders: list[dict]) -> dict[int, float]:
         if name not in names:
             known = ", ".join(names) or "none"
             raise Usage(f"{name!r} is not one of the film's sliders ({known})")
+        if names[name] in values:
+            raise Usage(f"{name} is set twice")
         s = sliders[names[name]]
         try:
             value = float(text)

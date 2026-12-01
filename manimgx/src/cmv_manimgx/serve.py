@@ -60,12 +60,22 @@ class Film:
             return json.dumps({"version": self.version, "error": self.error}).encode()
 
 
+class PortTaken(ValueError):
+    """The asked-for port is in use (the command was wrong: exit 2)."""
+
+
 def server(film: Film, port: int = 0) -> ThreadingHTTPServer:
     """A server on 127.0.0.1 (`port` 0: a free one) for the page, the film and its state."""
     root = PAGE.resolve()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            # only this machine's names for the server: a page whose own name
+            # was pointed here (DNS rebinding) is refused the film and its state
+            at = self.server.server_address[1]
+            if self.headers.get("Host") not in (f"127.0.0.1:{at}", f"localhost:{at}"):
+                self.send_error(403)
+                return
             path = urlsplit(self.path).path
             if path == "/film.cmv":
                 body, kind = film.data, TYPES[".cmv"]
@@ -89,7 +99,10 @@ def server(film: Film, port: int = 0) -> ThreadingHTTPServer:
         def log_message(self, *args) -> None:
             pass  # quiet: the command's own lines are what it says
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    try:
+        return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as e:
+        raise PortTaken(f"port {port}: {e.strerror}") from None
 
 
 def page_url(srv: ThreadingHTTPServer, name: str, watch: bool) -> str:

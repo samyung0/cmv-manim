@@ -205,8 +205,15 @@ def preview(args) -> None:
             serve.preview_film(path, args.port, not args.no_open)
         except cmv.Invalid as e:
             sys.exit(f"error: {path}: invalid: {e}")
+        except serve.PortTaken as e:
+            print(f"error: {e}", file=sys.stderr)
+            sys.exit(2)
         return
     flags = ["--form", args.form] + (["--ce"] if args.ce else [])
     for folder in args.path:
         flags += ["--path", folder]
-    serve.preview_scene(path, args.name, flags, args.port, not args.no_open)
+    try:
+        serve.preview_scene(path, args.name, flags, args.port, not args.no_open)
+    except serve.PortTaken as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(2)

@@ -107,6 +107,15 @@ def test_the_server_serves_nothing_outside_the_page(page):
         get(base + "/%2e%2e/secret")
 
 
+def test_the_server_answers_only_this_machines_names_for_it(page):
+    _, base = page
+    asked = urllib.request.Request(
+        base + "/film.cmv", headers={"Host": "rebound.example"}
+    )
+    with pytest.raises(urllib.error.HTTPError, match="403"):
+        urllib.request.urlopen(asked)
+
+
 def test_a_preview_watches_the_modules_beside_the_scene_it_imports(tmp_path):
     (tmp_path / "scene.py").write_text(
         "import numpy\nfrom words import TITLE\nfrom kit.parts import x\n"
