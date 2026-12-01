@@ -16,7 +16,7 @@
   sliders and of other live objects' outputs (an area's or Riemann sum's signed size, a point's
   x or y). Each checked against the scene at export; `validate()` checks the format's addendum 2.
 - `validate()` refuses live objects that would evaluate more than 4,000,000 tree nodes a slider
-  move, counted as Capy counts them (an implicit curve's fine cells times 10, a Riemann sum's
+  move, counted as Capy counts them (an implicit curve's fine cells times 5, a Riemann sum's
   1000 rectangles, a style's trees once per element).
 - `live(…, lsystem={…})` and `live(…, ifs={…})`: an L-system drawn by a turtle and an IFS's point
   cloud by the chaos game (`designs.LSystem`, `designs.IFS` make the shapes Capy draws); an

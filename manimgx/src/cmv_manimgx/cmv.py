@@ -142,7 +142,7 @@ tagged objects as the objects' note last had them, "objects": [{"id", …}, …]
     JSON.stringify writes it (UTF-8 bytes), numbers' glyphs apart (at most 64 KiB together). A
     slider's name is none of the ops' or functions'. One slider move evaluates at most 4,000,000
     tree nodes over every live object, counted at worst (`live_work`: each tree's nodes times
-    its kind's evaluations, an implicit curve's fine cells times 10, a Riemann sum's 1000
+    its kind's evaluations, an implicit curve's fine cells times 5, a Riemann sum's 1000
     rectangles; a style's trees once per element).
 """
 
@@ -684,10 +684,11 @@ LIVE = {
     "glyph_size": 10,
     "anchor": 100,
     # one slider move's worst case over every live object, in tree nodes evaluated
-    # (live_work; Epo 2026-12-01), and an implicit curve's evaluations per fine
-    # cell at worst (its corner, four halvings on two crossed edges, a saddle's middle)
+    # (live_work; Epo 2026-12-01), and an implicit curve's evaluations per fine cell
+    # counted (Epo 2026-12-01, x5: its worst is 10, its corner, four halvings on two
+    # crossed edges and a saddle's middle, but the busiest curve measured took 4.7)
     "work": 4_000_000,
-    "implicit_evaluations": 10,
+    "implicit_evaluations": 5,
     # addendum 3, designs (pending Epo's sign-off): an L-system's rules, the letters of its
     # axiom and of each rule, its deepest depth, the string and the drawn steps it may grow
     # to at any depth up to that; an IFS's maps, its points and the iterations it skips
