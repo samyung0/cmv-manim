@@ -610,7 +610,7 @@ o_section, o_close = film_module.Film.section, film_module.Film.close
 def section_end(film) -> None:
     """As a section ends: its sliders' values and live objects (live.py's settle), then the stops of
     its values objects."""
-    if film._recorder is None:
+    if film._recorder is None or not (SLIDERS or LIVES or STOPS):
         return
     scene, ex = SCENE[-1], film._recorder
     frame = film.frame_count - 1
@@ -792,18 +792,12 @@ def load_scene(path: Path, name: str | None, ce: bool) -> type:
     return scenes[0]
 
 
-def export(
-    scene: str,
-    out: str,
-    name: str | None = None,
-    ce: bool = False,
-    settings: Settings | None = None,
-) -> dict:
-    """Run the scene and write its film to `out`. Returns what was written: the form, both
-    forms' sizes (auto), the drawn form's bytes by part, times. Runs once per process: ManimGX's
-    recorder and feeder are replaced for good."""
+def configure(settings: Settings) -> None:
+    """Set this run's settings, and put the exporter in ManimGX's place: a `Film` made after
+    this records into an `Exporter` (EXPORTERS[-1] once it ends). Also what other exporters
+    (cmv-manimgl) call before feeding ManimGX's film themselves."""
     global S, Q, Z
-    S = settings or Settings()
+    S = settings
     Q = {
         "geometry": S.q_geometry,
         "surface": S.q_surface,
@@ -826,6 +820,47 @@ def export(
     SLIDERS.clear()
     LIVES.clear()
 
+
+def notes(ex: Exporter) -> dict:
+    """What both forms' headers say beside the film: its slides and captions."""
+    return {
+        "slides": ex.slides(),
+        "captions": [[c["start"], c["end"], c["text"]] for c in ex.captions],
+    }
+
+
+def drawn_film(ex: Exporter, scene: str, said: dict) -> bytes:
+    """The drawn form of what `ex` recorded."""
+    engine = {
+        "name": "manimgx",
+        "version": importlib.metadata.version("manimgx"),
+        "take": cmv.TAKE_VERSION,
+    }
+    tracks = [{"width": v.w, "height": v.h, "alpha": True} for v in ex.video_list]
+    meta = dict(
+        ex.meta, form="drawn", scene=scene, tracks=tracks, q=Q, engine=engine, **said
+    )
+    if OBJECTS:
+        meta["objects"] = OBJECTS
+    meta.update(live_header(said["slides"]))
+    try:
+        cmv.check_live(meta)
+    except cmv.Invalid as e:
+        raise ValueError(f"the film's live objects: {e}") from None
+    return film(meta, ex.chunks)
+
+
+def export(
+    scene: str,
+    out: str,
+    name: str | None = None,
+    ce: bool = False,
+    settings: Settings | None = None,
+) -> dict:
+    """Run the scene and write its film to `out`. Returns what was written: the form, both
+    forms' sizes (auto), the drawn form's bytes by part, times. Runs once per process: ManimGX's
+    recorder and feeder are replaced for good."""
+    configure(settings or Settings())
     src, out_path = Path(scene).resolve(), Path(out).resolve()
     with tempfile.TemporaryDirectory() as tmp:
         take = str(Path(S.take).resolve()) if S.take else str(Path(tmp) / "scene.take")
@@ -837,42 +872,15 @@ def export(
         render_s = time.perf_counter() - t0
         ex = EXPORTERS[-1]
         forms, video_s = {}, None
-        notes = {
-            "slides": ex.slides(),
-            "captions": [[c["start"], c["end"], c["text"]] for c in ex.captions],
-        }
+        said = notes(ex)
         if S.form in ("drawn", "auto"):
-            engine = {
-                "name": "manimgx",
-                "version": importlib.metadata.version("manimgx"),
-                "take": cmv.TAKE_VERSION,
-            }
-            tracks = [
-                {"width": v.w, "height": v.h, "alpha": True} for v in ex.video_list
-            ]
-            meta = dict(
-                ex.meta,
-                form="drawn",
-                scene=kind.__name__,
-                tracks=tracks,
-                q=Q,
-                engine=engine,
-                **notes,
-            )
-            if OBJECTS:
-                meta["objects"] = OBJECTS
-            meta.update(live_header(notes["slides"]))
-            try:
-                cmv.check_live(meta)
-            except cmv.Invalid as e:
-                raise ValueError(f"the film's live objects: {e}") from None
-            forms["drawn"] = film(meta, ex.chunks)
+            forms["drawn"] = drawn_film(ex, kind.__name__, said)
         if S.form == "video" or (S.form == "auto" and not OBJECTS):
             t1 = time.perf_counter()
             tracks = [{"width": S.width, "height": S.height, "alpha": False}]
             forms["video"] = film(
                 dict(
-                    ex.meta, form="video", scene=kind.__name__, tracks=tracks, **notes
+                    ex.meta, form="video", scene=kind.__name__, tracks=tracks, **said
                 ),
                 film_video(take),
                 aac(ex.sound_file) if ex.sound_file else None,
