@@ -519,3 +519,89 @@ def test_a_riemann_sum_whose_colours_are_no_gradient_keeps_one_paint(tmp_path):
     )
     assert run.returncode == 0, run.stderr
     assert "style" not in cmv.validate((tmp_path / "film.cmv").read_bytes())["live"][0]
+
+
+# ── addendum 3: designs ──
+def test_an_lsystems_growth_is_counted_as_its_expansion():
+    from cmv_manimgx.designs import expand
+
+    rules = {"F": "F+G", "G": "F-G[f]"}
+    for depth in range(6):
+        word = expand("F", rules, depth)
+        longest, steps = cmv.lsystem_growth("F", rules, depth)
+        assert longest == max(len(expand("F", rules, k)) for k in range(depth + 1))
+        assert steps == max(
+            sum(c in "FG" for c in expand("F", rules, k)) for k in range(depth + 1)
+        )
+        assert len(word) <= longest
+
+
+def test_the_chaos_game_draws_mulberry32s_points():
+    from cmv_manimgx.designs import chaos, mulberry32
+
+    # JavaScript's mulberry32 from seed 1 (Capy's)
+    r = mulberry32(1)
+    assert [r(), r(), r()] == [0.6270739405881613, 0.002735721180215478, 0.5274470399599522]
+    # two maps halving toward 0 and 1, picked by weight 1:3: the first u = 0.627 picks the second
+    p = chaos([[0.5, 0, 0, 0.5, 0, 0], [0.5, 0, 0, 0.5, 0.5, 0]], [1, 3], 2, 0, 1)
+    assert p.tolist() == [[0.5, 0.0], [0.25, 0.0]]
+
+
+DESIGNS = """
+from manimgx import *
+from cmv_manimgx import live, slider
+from cmv_manimgx.designs import IFS, LSystem
+
+MAPS = lambda s: [[0.5, 0, 0, 0.5, 1, 0], [0.5, 0, 0, 0.5, s + 1, 0], [0.5, 0, 0, 0.5, s / 2 + 1, s * 0.866]]
+
+
+class Live(Scene):
+    def construct(self):
+        a = ValueTracker(25.0)
+        slider(a, 15, 40, label="a")
+        n = ValueTracker(3)
+        slider(n, 1, 4, label="n", digits=0)
+        s = ValueTracker(1.0)
+        slider(s, 0.5, 1.5, label="s")
+        tree = always_redraw(lambda: LSystem("F", {"F": "F[+F]F[-F]F"}, angle=a.get_value(),
+            depth=int(n.get_value()), step=3 / 3 ** int(n.get_value()), start=(-3, -3)))
+        cloud = always_redraw(lambda: IFS(MAPS(s.get_value()), [1, 1, 1], points=3000,
+            stroke_width=2))
+        live(tree, lsystem={"axiom": "F", "rules": {"F": "F[+F]F[-F]F"}, "angle": "a",
+            "depth": "floor(n)", "step": "3/3^d", "start": ("-3", "-3")})
+        live(cloud, ifs={"maps": [["0.5", "0", "0", "0.5", "1", "0"], ["0.5", "0", "0", "0.5", "s+1", "0"],
+            ["0.5", "0", "0", "0.5", "s/2+1", "s*0.866"]], "weights": ["1", "1", "1"], "points": 3000})
+        self.add(tree, cloud)
+        self.wait(0.2)
+"""
+
+
+def test_designs_export_as_the_turtle_and_chaos_game_draw_them(tmp_path):
+    run = export(tmp_path, DESIGNS)
+    assert run.returncode == 0, run.stderr
+    meta = cmv.validate((tmp_path / "film.cmv").read_bytes())
+    tree, cloud = meta["live"]
+    assert tree["kind"] == "lsystem" and tree["map"] == [1, 0, 0, 0, 1, 0]
+    # n reaches 4: the deepest depth its sliders give
+    assert tree["max_depth"] == 4 and tree["depth"] == ["floor", "n"]
+    assert cloud["kind"] == "ifs" and cloud["seed"] == 1 and cloud["skip"] == 20
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (('"angle": "a"', '"angle": "a+20"'), "live lsystem"),
+        (('"s+1", "0"]', '"s+1.2", "0"]'), "live ifs"),
+    ],
+)
+def test_a_design_that_disagrees_with_its_scene_fails_the_export(tmp_path, change, why):
+    run = export(tmp_path, DESIGNS.replace(*change))
+    assert run.returncode != 0
+    assert why in run.stderr, run.stderr[-2000:]
+
+
+def test_an_lsystem_that_outgrows_the_caps_is_refused_at_declaring():
+    slider(m.ValueTracker(1), 0, 9, label="k")
+    with pytest.raises(ValueError, match="grows past"):
+        live(m.VMobject(), lsystem={"axiom": "F", "rules": {"F": "F+F-F-F+F"},
+             "angle": "90", "depth": "floor(k)", "step": "1"})  # fmt: skip

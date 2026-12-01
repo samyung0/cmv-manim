@@ -23,6 +23,9 @@ infix (+ - * / ^ or **, unary minus, parentheses), numbers, pi, e, Capy's functi
          box=(-7, 7, -6, 6))
     live(surf, axes=axes3d, z="a*sin(x)*cos(y)", x=(-3, 3), y=(-3, 3), colormap=(-1, 1))
     live(strip, axes=axes3d, xyz=("cos(u)", "sin(u)", "a*v"), u=(0, TAU), v=(-1, 1))
+    live(tree, lsystem={"axiom": "F", "rules": {"F": "F[+F]F[-F]F"}, "angle": "25+10*a",
+                        "depth": "4", "step": "0.5^d"})                an L-system (designs.py)
+    live(fern, ifs={"maps": [[...six expressions...], ...], "weights": [...]})  an IFS
 
 A field (an ArrowVectorField), streamlines (StreamLines, noise_factor=0) or a parametric
 surface without axes is in scene units, as ManimGX's fields are; on axes, in theirs. Their arrows' length, tip and width
@@ -46,7 +49,7 @@ from collections.abc import Sequence
 import numpy as np
 from manimgx import Mobject
 
-from . import cmv, styles
+from . import cmv, designs, styles
 from .interactive import TAG, add, tag
 from .styles import gradient, number
 
@@ -341,6 +344,8 @@ def live(
     outputs: dict | None = None,
     edge: Sequence[float] | None = None,
     style: dict | None = None,
+    lsystem: dict | None = None,
+    ifs: dict | None = None,
     label: str = "",
 ):
     """Make `mobject` live: one of `at` (a point), `y` (a graph), `xy` (a parametric curve),
@@ -362,6 +367,8 @@ def live(
             "z": z,
             "xyz": xyz,
             "number": number,
+            "lsystem": lsystem,
+            "ifs": ifs,
         }.items()
         if v is not None
     }
@@ -373,7 +380,7 @@ def live(
     if len(given) != 1:
         raise ValueError(
             "a live object is one of at=, y=, xy=, area=, riemann=, implicit=, field=, "
-            "stream=, z=, xyz= or number=, or style= alone"
+            "stream=, z=, xyz=, number=, lsystem= or ifs=, or style= alone"
         )
     key, expr = next(iter(given.items()))
     kind = {
@@ -397,6 +404,7 @@ def live(
             "surface_uv",
             "number",
             "style",
+            *cmv.DESIGNS,
         ):
             raise ValueError("it needs its axes=")
         entry = declare(kind, expr, extra, mobject)
@@ -409,7 +417,7 @@ def live(
         raise ValueError(f"{name}: a label is a string of at most 200 characters")
     members = [m for m in mobject.get_family() if m.has_points()]
     if (
-        kind not in ("riemann", "field", "stream", "implicit", "number")
+        kind not in ("riemann", "field", "stream", "implicit", "number", "lsystem")
         and len(members) != 1
     ):
         raise ValueError(
@@ -417,6 +425,12 @@ def live(
         )
     if kind in cmv.SURFACES:
         paint(mobject, entry, name)
+    if kind == "ifs":
+        from manimgx import PMobject
+
+        fill = np.asarray(members[0].paint.fill)
+        if not isinstance(members[0], PMobject) or (len(fill) and np.ptp(fill, 0).max() > 0):
+            raise ValueError(f"{name}: a live ifs is one PMobject of one colour")
     if len(LIVES) >= cmv.LIVE["live"]:
         raise ValueError(f"a film has at most {cmv.LIVE['live']} live objects")
     oid = mobject.__dict__.get(TAG)
@@ -468,6 +482,8 @@ def declare(kind, expr, extra: dict, mobject) -> dict:
         "surface_uv": ("u", "v", "grid", "colormap"),
         "number": ("outputs", "edge"),
         "style": (),
+        "lsystem": (),
+        "ifs": (),
     }[kind]
     if wrong := [k for k, v in extra.items() if v is not None and k not in allowed]:
         raise ValueError(f"a {kind} doesn't take {', '.join(wrong)}")
@@ -498,6 +514,8 @@ def declare(kind, expr, extra: dict, mobject) -> dict:
 
     if kind == "point":
         return {"at": trees(2, sliders)}
+    if kind in cmv.DESIGNS:
+        return designs.declare(kind, expr, sliders, parse)
     if kind == "style":
         return {}
     if kind == "number":
@@ -661,6 +679,9 @@ def names_in(entry: dict) -> set[str]:
     trees = [*entry.get("at", []), *entry.get("xy", []), *entry.get("uv", [])]
     trees += [*entry.get("xyz", [])]
     trees += [entry[k] for k in ("y", "n", "f", "length", "z", "value") if k in entry]
+    trees += [entry[k] for k in ("depth", "angle", "step", "heading") if k in entry]
+    trees += [*entry.get("start", []), *entry.get("weights", [])]
+    trees += [t for m in entry.get("maps", []) for t in m]
     for key, v in entry.get("style", {}).items():
         trees += (
             [v["t"]] if isinstance(v, dict) else v if key in ("fill", "stroke") else [v]
@@ -804,7 +825,7 @@ def to_scene(m, x, y) -> np.ndarray:
 def check(obj, sliders: list[dict], update, size: float) -> None:
     """The mobject against its expression at 5 values of each slider it uses; the trackers are
     put back (and the updaters run) after."""
-    tol = TOLERANCE * size
+    tol = obj["tolerance"] = TOLERANCE * size
     env = {s["entry"]["name"]: float(s["tracker"].get_value()) for s in SLIDERS}
     trials = (
         [(None, None)]
@@ -951,6 +972,8 @@ def disagreement(obj, env) -> float:
     """How far (scene units) the mobject is from its expression at these slider values."""
     e, mob = obj["entry"], obj["mob"]
     m, kind = e["map"], e["kind"]
+    if kind in cmv.DESIGNS:
+        return design_off(obj, env)
     if kind in cmv.RUNG4:
         return {
             "implicit": implicit_off,
@@ -1274,6 +1297,23 @@ def surface_off(obj, env) -> float:
                 f"{name}: its colours are not set_fill_by_value's of z over colormap=({lo:g}, {hi:g})"
             )
     return max(worst, float(box))
+
+
+def design_off(obj, env) -> float:
+    """An L-system's lines against the scene's, both ways (what shows); an IFS's points against
+    the scene's cloud: the tolerance if fewer than CLOUD_SHARE of either are near the other."""
+    e, mob = obj["entry"], obj["mob"]
+    if e["kind"] == "lsystem":
+        lines = designs.lines_at(e, env, evaluate)
+        if lines is None:
+            return 0.0  # no value: Capy keeps what it drew last
+        mine = [r for p in lines for r in runs(as_capy(p, False))]
+        return both_ways(mine, polylines(shown(mob)))
+    tol = obj["tolerance"]
+    mine = designs.cloud_at(e, env, evaluate)
+    theirs = np.asarray(mob.points, float)[:, :2]
+    worst = min(designs.near_share(mine, theirs, tol), designs.near_share(theirs, mine, tol))
+    return 0.0 if worst >= designs.CLOUD_SHARE else np.inf
 
 
 def header(slides: list[list]) -> dict:

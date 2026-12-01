@@ -118,6 +118,14 @@ tagged objects as the objects' note last had them, "objects": [{"id", …}, …]
                          point; "glyphs" {char: {"box": [w, h], "points": [x, y, …] from the
                          box's lower left, 4 per cubic (1–256 cubics), "subpaths": [first, end,
                          closed, …] (1–64)}} for 0–9 and -, and . , + as it needs them
+                lsystem  "axiom" and "rules" ({letter: body}, up to 16): letters and + - [ ] |,
+                         1–64 and 0–64 of them, brackets closed; "depth" tree (sliders;
+                         floored, kept to 0–"max_depth", 0–12); "angle", "step",
+                         "heading" and "start" [x, y] trees in d and the sliders; it may grow
+                         to no more than 200000 letters or 20000 steps (F, G) by max_depth
+                ifs      "maps" (1–8, each [a, b, c, d, e, f] trees), "weights" (a tree each),
+                         "points" (1–100000), "skip" (0–1000), "seed" (0–2^32-1): the
+                         chaos game, mulberry32 from the seed (FORMAT.md, addendum 3)
         a surface's map is 12 numbers [ax, bx, cx, dx, ay, …, dz]: X = ax*x + bx*y + cx*z + dx;
         a slider may not be named as its object's own r (field) or u, v (surface_uv)
         style   (optional, any kind) "fill", "stroke": [r, g, b trees] in 0–1 or
@@ -680,6 +688,19 @@ LIVE = {
     # cell at worst (its corner, four halvings on two crossed edges, a saddle's middle)
     "work": 4_000_000,
     "implicit_evaluations": 10,
+    # addendum 3, designs (pending Epo's sign-off): an L-system's rules, the letters of its
+    # axiom and of each rule, its deepest depth, the string and the drawn steps it may grow
+    # to at any depth up to that; an IFS's maps, its points and the iterations it skips
+    "rules": 16,
+    "symbols": 64,
+    "max_depth": 12,
+    "lsystem_length": 200_000,
+    "lsystem_steps": 20_000,
+    "maps": 8,
+    "ifs_points": 100_000,
+    "ifs_skip": 1000,
+    # one chaos-game iteration's share of the per-move budget, in tree nodes
+    "ifs_iteration": 4,
 }
 NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 # Capy's graph CALLS: name -> arguments
@@ -722,6 +743,8 @@ VARIABLES = {
     "surface_uv": ("u", "v"),
     "style": (),
     "number": (),
+    "lsystem": ("d",),
+    "ifs": (),
 }
 SURFACES = ("surface", "surface_uv")
 # a styled kind's element variables: a style tree that reads one is per element (a Riemann
@@ -732,6 +755,11 @@ MIXES = ("oklab", "srgb")
 OUTPUTS = {"area": ("area",), "riemann": ("sum",), "point": ("x", "y")}
 GLYPHS = "0123456789.-,+"
 RUNG4 = ("implicit", "field", "stream", *SURFACES)
+DESIGNS = ("lsystem", "ifs")
+# an L-system's letters: A-Z and a-z, and the turtle's + - [ ] |; F and G draw a step
+LETTERS = re.compile(r"[A-Za-z+\-\[\]|]*")
+DRAWS = "FG"
+SATURATED = 1e15  # counts past every cap stop growing here (exact in a double)
 RULES = ("left", "right", "mid")
 
 
@@ -955,6 +983,9 @@ def check_live(meta: dict) -> None:
         if kind in RUNG4:
             check_rung4(e, kind, own, names, what)
             continue
+        if kind in DESIGNS:
+            check_design(e, kind, names, what)
+            continue
         if kind == "point":
             at = e.get("at")
             if not (isinstance(at, list) and len(at) == 2):
@@ -1016,6 +1047,15 @@ def live_work(e: dict) -> int:
         work = corners * (trees("xyz") if kind == "surface_uv" else _nodes(e["z"]))
     elif kind == "number":
         work = _nodes(e["value"])
+    elif kind == "lsystem":
+        # its trees once, then each letter of its longest string and each step it draws
+        longest, steps = lsystem_growth(e["axiom"], e["rules"], e["max_depth"])
+        work = _nodes(e["depth"]) + sum(_nodes(e[k]) for k in ("angle", "step", "heading"))
+        work += trees("start") + int(longest + steps)
+    elif kind == "ifs":
+        # its trees once, then each iteration of the chaos game as 4 nodes
+        work = sum(sum(map(_nodes, m)) for m in e["maps"]) + trees("weights")
+        work += LIVE["ifs_iteration"] * (e["skip"] + e["points"])
     style = e.get("style", {})
     for key in ("fill", "stroke"):
         c = style.get(key)
@@ -1085,6 +1125,97 @@ def check_rung4(e: dict, kind: str, own: list, names: list, what: str) -> None:
     mine = {"field": ("r",), "surface_uv": ("u", "v")}.get(kind, ())
     if shadowed := [n for n in names if n in mine]:
         raise Invalid(f"{what} has a slider named {shadowed[0]}, its own variable")
+
+
+def lsystem_growth(axiom: str, rules: dict, depth: int) -> tuple[float, float]:
+    """The longest string an L-system grows to at any depth up to `depth`, and the most steps
+    it draws (F and G), counted with each letter's rule (its counts' matrix), never expanded;
+    counts saturate at SATURATED."""
+    letters = sorted(set(axiom).union(rules, *rules.values()))
+    at = {c: i for i, c in enumerate(letters)}
+    bodies = [[at[c] for c in rules.get(s, s)] for s in letters]
+    draws = [at[c] for c in DRAWS if c in at]
+    count = [0.0] * len(letters)
+    for c in axiom:
+        count[at[c]] += 1
+    longest, most = float(len(axiom)), sum(count[i] for i in draws)
+    for _ in range(depth):
+        grown = [0.0] * len(letters)
+        for i, n in enumerate(count):
+            if n:
+                for j in bodies[i]:
+                    grown[j] = min(grown[j] + n, SATURATED)
+        count = grown
+        longest = max(longest, min(sum(count), SATURATED))
+        most = max(most, min(sum(count[i] for i in draws), SATURATED))
+    return longest, most
+
+
+def _balanced(text: str) -> bool:
+    """Whether every ] closes a [ before it, and every [ is closed."""
+    depth = 0
+    for c in text:
+        depth += (c == "[") - (c == "]")
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+def check_design(e: dict, kind: str, names: list, what: str) -> None:
+    """Invalid unless an L-system or an IFS keeps addendum 3's rules; an L-system whose string
+    or steps outgrow the caps at any depth up to its max_depth is refused."""
+    if kind == "ifs":
+        maps, weights = e.get("maps"), e.get("weights")
+        if not (isinstance(maps, list) and 1 <= len(maps) <= LIVE["maps"]):
+            raise Invalid(f"{what}'s maps are not 1 to {LIVE['maps']}")
+        for k, m in enumerate(maps):
+            if not (isinstance(m, list) and len(m) == 6):
+                raise Invalid(f"{what}'s map {k} is not six trees [a, b, c, d, e, f]")
+            for t in m:
+                check_tree(t, names, f"{what}'s map {k}")
+        if not (isinstance(weights, list) and len(weights) == len(maps)):
+            raise Invalid(f"{what}'s weights are not one tree per map")
+        for t in weights:
+            check_tree(t, names, f"{what}'s weights")
+        if not _integer(e.get("points"), 1, LIVE["ifs_points"]):
+            raise Invalid(f"{what}'s points are not 1 to {LIVE['ifs_points']}")
+        if not _integer(e.get("skip"), 0, LIVE["ifs_skip"]):
+            raise Invalid(f"{what}'s skip is not 0 to {LIVE['ifs_skip']}")
+        if not _integer(e.get("seed"), 0, 2**32 - 1):
+            raise Invalid(f"{what}'s seed is not a whole number 0 to 2^32 - 1")
+        return
+    axiom, rules, cap = e.get("axiom"), e.get("rules"), LIVE["symbols"]
+    word = lambda v, lo: (  # noqa: E731
+        isinstance(v, str) and lo <= len(v) <= cap and LETTERS.fullmatch(v) and _balanced(v)
+    )
+    if not word(axiom, 1):
+        raise Invalid(
+            f"{what}'s axiom is not 1 to {cap} letters (A-Z, a-z, + - [ ] |), its brackets closed"
+        )
+    if not (isinstance(rules, dict) and len(rules) <= LIVE["rules"]):
+        raise Invalid(f"{what}'s rules are not up to {LIVE['rules']} letters' rules")
+    for key, body in rules.items():
+        if not (len(key) == 1 and key.isascii() and key.isalpha()):
+            raise Invalid(f"{what} has a rule for {key!r}, not one letter")
+        if not word(body, 0):
+            raise Invalid(
+                f"{what}'s rule for {key} is not up to {cap} letters, its brackets closed"
+            )
+    if not _integer(e.get("max_depth"), 0, LIVE["max_depth"]):
+        raise Invalid(f"{what}'s max_depth is not 0 to {LIVE['max_depth']}")
+    longest, steps = lsystem_growth(axiom, rules, int(e["max_depth"]))
+    if longest > LIVE["lsystem_length"] or steps > LIVE["lsystem_steps"]:
+        raise Invalid(
+            f"{what} grows past {LIVE['lsystem_length']} letters or {LIVE['lsystem_steps']} "
+            f"steps by depth {int(e['max_depth'])}"
+        )
+    check_tree(e.get("depth"), names, f"{what}'s depth")
+    own = ["d", *names]
+    for key in ("angle", "step", "heading"):
+        check_tree(e.get(key), own, f"{what}'s {key}")
+    _trees(e, "start", 2, own, what)
+    if "d" in names:
+        raise Invalid(f"{what} has a slider named d, its own variable")
 
 
 def check_style(e: dict, kind: str, names: list, what: str) -> None:
