@@ -40,6 +40,8 @@ cmv-manimgl export scene.py MyScene -o my-scene.cmv
 - `--take FILE` also keeps the drawn form's ManimGX take, which ManimGX's own player can play.
 
 Check a film before uploading it with `cmv-manimgx validate my-scene.cmv`.
+See it as Capy plays it with `cmv-manimgx preview my-scene.cmv` (read again whenever you export
+again), or as storyboard pictures with `cmv-manimgx inspect my-scene.cmv`.
 
 The summary ends with the kinds of mobject the drawn form left out, if any: pick `--form video`
 for such a scene.
