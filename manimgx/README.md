@@ -40,6 +40,42 @@ Check a film before uploading it, with the same structure check the server runs:
 cmv-manimgx validate my-scene.cmv
 ```
 
+## Preview and inspect
+
+Both play the film in Capy's own film player, the same page a Capy user gets: its bar, slides,
+sliders, grabbable objects and the fractals it draws. They follow `manimgx preview` and `manimgx
+inspect`: what a command writes goes to stdout, one line per file; errors go to stderr; exit 0 on
+success, 1 when the scene or film fails, 2 when the command is wrong.
+
+```bash
+cmv-manimgx preview scene.py MyScene     # exported, then again on each save
+cmv-manimgx preview my-scene.cmv         # a film, read again when it changes
+```
+
+`preview` serves a local page on 127.0.0.1 (a free port, or `--port`), prints its address and opens
+it in your browser (`--no-open` only prints it). A scene is exported first (`--form`, `--ce` and
+`--path` as for `export`; `--form drawn` skips the video form and is quicker), then again each time
+the file, or a module beside it that it imports, is saved: the page loads the new film where the
+last one was, at the same time and slide. An export's error shows above the last good film. Ctrl+C
+stops. Drawn films need a browser with WebGPU, such as Chrome.
+
+```bash
+pip install "cmv-manimgx[inspect] @ git+https://github.com/samyung0/cmv-manim#subdirectory=manimgx"
+cmv-manimgx inspect my-scene.cmv -t 0,2.5,end --set a=1.5 -o sheet.png
+```
+
+`inspect` writes the frames the player shows at those times as storyboard sheets, six to a sheet
+(more go on `sheet-2.png`, …; by default `<film>.storyboard.png` beside the film), each captioned
+with its time, slide and the sliders set. Without `-t` it takes each slide's end. `--set
+name=value` sets a slider (repeat it for more); since a slider only shows at the end of its slide,
+a time in a slide with a slider set shows that slide's end. It drives your installed Google Chrome,
+headless, through Playwright (the `inspect` extra; no browser is downloaded), and fails with a
+message if Chrome or WebGPU is missing: there is no other renderer to fall back on.
+
+The player is built from Capy Notebook (`src/cmv_manimgx/preview/`, with its `NOTICE` naming the
+commit) and is released here under this repository's MIT license. Films from the planned ManimGL
+exporter will use the same preview: it plays any CMV film.
+
 ## Slides, captions and sound
 
 A page plays a film with its own controls, so the film says what they show. The exporter takes

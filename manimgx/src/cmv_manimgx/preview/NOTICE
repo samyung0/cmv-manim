@@ -1,0 +1,11 @@
+Capy Notebook's film player, built as a standalone page.
+
+Built from Capy Notebook commit d8cac0231cef3375bf907f700f922c5034f7fa69
+by bench/manim/scripts/preview/vite.config.ts: src/features/films (FilmView,
+FilmPlayer, the film worker), the UI components they use, React and the
+Tailwind CSS they need. Capy Notebook is the source; cmv-manim releases this
+build under cmv-manim's MIT license.
+
+vendor/manimgx/0.1.1-capy.8/ is ManimGX's web engine (MIT), built from
+https://github.com/samyung0/manimgx (branch capy/players); its LICENSE and
+LICENSE-THIRD-PARTY are beside it.
