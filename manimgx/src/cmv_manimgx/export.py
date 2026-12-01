@@ -743,13 +743,17 @@ def film_video(take: str) -> list[tuple[bytes, bytes, int, int]]:
             .tobytes()
             for f in range(first, first + n)
         )
-        out = cmv.Out()
-        out.u8(1)
-        cmv.put_segment(
-            out, 0, first, cmv.h264(frames, w, h, "rgb24", S.crf, S.fps), []
-        )
-        chunks.append((b"", out.getvalue(), first, n))
+        chunks.append(video_chunk(frames, w, h, first, n))
     return chunks
+
+
+def video_chunk(rgb: bytes, w: int, h: int, first: int, n: int):
+    """A video film's chunk: `n` frames from `first`, RGB rows from the top, as one H.264
+    segment of its one track."""
+    out = cmv.Out()
+    out.u8(1)
+    cmv.put_segment(out, 0, first, cmv.h264(rgb, w, h, "rgb24", S.crf, S.fps), [])
+    return (b"", out.getvalue(), first, n)
 
 
 def film(meta: dict, chunks, sound: bytes | None = None) -> bytes:

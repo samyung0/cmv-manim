@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- `export.configure()`, `notes()`, `drawn_film()` and `video_chunk()` split out of `export()`
+  and `film_video()`, for cmv-manimgl, which feeds ManimGX's `Film` itself.
+
 ### Added
 
 - `live()` for an implicit curve (`implicit=`), a vector field (`field=`, an
