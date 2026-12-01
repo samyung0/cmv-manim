@@ -1,5 +1,6 @@
 """Designs (the format's addendum 3): an L-system drawn by a turtle and an IFS's point cloud,
-drawn again by Capy as a slider moves.
+drawn again by Capy as a slider moves; and fractals (addendum 4), a kernel's picture Capy draws
+again on the GPU over the image's box (`Fractal`, `picture`, below).
 
     tree = always_redraw(lambda: LSystem("F", {"F": "F[+F]F[-F]F"}, angle=25 + 10 * a.get_value(),
                                          depth=3, step=0.5 ** 3, start=(0, -3)))
@@ -29,6 +30,7 @@ axes' size both ways; an IFS's points against the chaos game's, 99% of each with
 other's.
 """
 
+import builtins
 import math
 from collections.abc import Sequence
 
@@ -312,3 +314,180 @@ def near_share(points: np.ndarray, cloud: np.ndarray, tol: float) -> float:
                 continue
             break
     return near / len(points)
+
+
+# ── fractals (addendum 4) ───────────────────────────────────────────────────────────────────
+PIXEL_SHARE = 0.99  # of a fractal's pixels within PIXEL_OFF of the kernel's
+PIXEL_OFF = 2  # of 255, each channel
+
+
+def _mix(colors: np.ndarray, s: np.ndarray, cyclic: bool) -> np.ndarray:
+    """The colours (k, 3) mixed at s in [0, k) (cyclic: the last's next is the first) or
+    [0, k - 1]."""
+    k = len(colors)
+    i = np.minimum(np.floor(s).astype(np.int64), k - 1 if cyclic else k - 2)
+    f = (s - i)[..., None]
+    nxt = (i + 1) % k if cyclic else i + 1
+    return colors[i] * (1 - f) + colors[nxt] * f
+
+
+def picture(
+    kernel: str,
+    window: Sequence[float],
+    pixels: Sequence[int],
+    *,
+    colors,
+    inside,
+    iterations: int = 0,
+    power: int = 2,
+    cycle: float = 32,
+    c: Sequence[float] = (0, 0),
+    coefficients: Sequence[Sequence[float]] = (),
+    f=None,
+    range: Sequence[float] = (0, 1),  # noqa: A002
+) -> np.ndarray:
+    """The kernel's picture, (h, w, 3) uint8, as Capy draws it (in float64): `f` is a
+    field's function of x and y arrays."""
+    w, h = int(pixels[0]), int(pixels[1])
+    re0, re1, im0, im1 = map(float, window)
+    x = re0 + (np.arange(w) + 0.5) * (re1 - re0) / w
+    y = im1 - (np.arange(h) + 0.5) * (im1 - im0) / h
+    p = x[None, :] + 1j * y[:, None]
+    colors, inside = np.asarray(colors, float), np.asarray(inside, float)
+    out = np.empty((h, w, 3))
+    out[:] = inside
+    with np.errstate(all="ignore"):
+        if kernel == "field":
+            v = np.broadcast_to(np.asarray(f(p.real, p.imag), float), p.shape)
+            ok = np.isfinite(v)
+            lo, hi = range
+            t = np.clip((v[ok] - lo) / (hi - lo), 0, 1)
+            out[ok] = _mix(colors, t * (len(colors) - 1), False)
+        elif kernel == "newton":
+            z, left = p.copy(), np.ones(p.shape, bool)
+            done = np.zeros(p.shape, bool)
+            a = [complex(re, im) for re, im in coefficients]
+            for _ in builtins.range(iterations):
+                if not left.any():
+                    break
+                q, dq = np.full(z.shape, a[0]), np.zeros(z.shape, complex)
+                for ak in a[1:]:
+                    dq, q = dq * z + q, q * z + ak
+                stop = left & (dq == 0)
+                left &= ~stop
+                s = np.where(left, q / np.where(dq == 0, 1, dq), 0)
+                z = np.where(left, z - s, z)
+                hit = left & (np.abs(s) ** 2 < 1e-10)
+                done |= hit
+                left &= ~hit
+            t = np.angle(z[done]) / (2 * np.pi)
+            out[done] = _mix(colors, (t - np.floor(t)) * len(colors), True)
+        else:
+            julia = kernel == "julia"
+            z = p.copy() if julia else np.zeros(p.shape, complex)
+            cc = complex(*c) if julia else p
+            left = np.ones(p.shape, bool)
+            nu = np.zeros(p.shape)
+            for n in builtins.range(iterations):
+                r2 = z.real**2 + z.imag**2
+                out_now = left & (r2 > 256)
+                nu[out_now] = (
+                    n + 1 - np.log(0.5 * np.log(r2[out_now]) / np.log(16)) / np.log(power)
+                )
+                left &= ~out_now
+                if not left.any():
+                    break
+                z = np.where(left, z**power + cc, z)
+            esc = ~left
+            t = nu[esc] / cycle
+            out[esc] = _mix(colors, (t - np.floor(t)) * len(colors), True)
+    return np.round(np.clip(out, 0, 1) * 255).astype(np.uint8)
+
+
+
+def Fractal(  # noqa: N802
+    kernel: str,
+    window: Sequence[float],
+    box: Sequence[float],
+    pixels: Sequence[int] = (480, 270),
+    **kernel_args,
+):
+    """An ImageMobject of the kernel's picture (`picture`) filling `box` [x0, x1, y0, y1] in
+    scene units."""
+    from manimgx import ImageMobject
+
+    x0, x1, y0, y1 = map(float, box)
+    img = ImageMobject(picture(kernel, window, pixels, **kernel_args), scale_to_resolution=0)
+    img.stretch_to_fit_width(x1 - x0).stretch_to_fit_height(y1 - y0)
+    return img.move_to(np.array([(x0 + x1) / 2, (y0 + y1) / 2, 0]))
+
+
+def declare_fractal(spec, sliders: list[str], parse) -> dict:
+    """A fractal's own header fields from its spec (expressions and numbers); its box is the
+    scene image's, taken where its section ends."""
+    if not isinstance(spec, dict):
+        raise ValueError("fractal= is a dict")
+    kernel = spec.get("kernel")
+    own = {
+        "mandelbrot": {"iterations", "power", "cycle"},
+        "julia": {"iterations", "power", "cycle", "c"},
+        "newton": {"iterations", "coefficients"},
+        "field": {"f", "range"},
+    }.get(kernel)
+    if own is None:
+        raise ValueError(f"a fractal's kernel is one of {', '.join(cmv.KERNELS)}")
+    if wrong := sorted(set(spec) - own - {"kernel", "window", "colors", "inside"}):
+        raise ValueError(f"a {kernel} fractal doesn't take {', '.join(wrong)}")
+    for key in ("window", "colors", "inside", *({"c", "coefficients", "f", "range"} & own)):
+        if key not in spec:
+            raise ValueError(f"a {kernel} fractal needs its {key}")
+    entry = {
+        "kernel": kernel,
+        "box": None,
+        "window": [parse(v, sliders) for v in spec["window"]],
+    }
+    if "iterations" in own:
+        entry["iterations"] = spec.get("iterations", 300)
+    if "power" in own:
+        entry["power"], entry["cycle"] = spec.get("power", 2), spec.get("cycle", 32)
+    if kernel == "julia":
+        entry["c"] = [parse(v, sliders) for v in spec["c"]]
+    if kernel == "newton":
+        entry["coefficients"] = [[parse(v, sliders) for v in c] for c in spec["coefficients"]]
+    if kernel == "field":
+        entry["f"] = parse(spec["f"], ["x", "y", *sliders])
+        entry["range"] = [float(v) for v in spec["range"]]
+    entry["colors"] = [[float(v) for v in c] for c in spec["colors"]]
+    entry["inside"] = [float(v) for v in spec["inside"]]
+    try:
+        cmv.check_fractal({**entry, "box": [-1, 1, -1, 1]}, sliders, "it")
+    except cmv.Invalid as e:
+        raise ValueError(str(e).removeprefix("it ").removeprefix("it's ")) from None
+    return entry
+
+
+def image_box(mob) -> list[float]:
+    """An ImageMobject's box [x0, x1, y0, y1] in scene units."""
+    p = np.asarray(mob.points, float)
+    return [float(p[:, 0].min()), float(p[:, 0].max()), float(p[:, 1].min()), float(p[:, 1].max())]
+
+
+def picture_at(e: dict, env: dict, evaluate, pixels: Sequence[int]) -> np.ndarray | None:
+    """A fractal's picture at these slider values, at `pixels`; None where its window or
+    kernel numbers have no value (Capy keeps what it drew)."""
+    num = lambda t: float(evaluate(t, env))  # noqa: E731
+    window = [num(t) for t in e["window"]]
+    args = {"colors": e["colors"], "inside": e["inside"]}
+    for key in ("iterations", "power", "cycle", "range"):
+        if key in e:
+            args[key] = e[key]
+    if e["kernel"] == "julia":
+        args["c"] = [num(t) for t in e["c"]]
+    if e["kernel"] == "newton":
+        args["coefficients"] = [[num(t) for t in c] for c in e["coefficients"]]
+    if e["kernel"] == "field":
+        args["f"] = lambda x, y: evaluate(e["f"], dict(env, x=x, y=y))
+    if not all(map(math.isfinite, [*window, *args.get("c", ()),
+                                   *(v for c in args.get("coefficients", ()) for v in c)])):  # fmt: skip
+        return None
+    return picture(e["kernel"], window, pixels, **args)

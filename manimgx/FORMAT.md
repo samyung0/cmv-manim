@@ -352,10 +352,11 @@ carry a `style` (sliders only: no element variables).
 - Drawn as the cloud's record (a PMobject: one colour, its point size) with `livePoints`.
 
 ## Per-move budget
-One slider move evaluates at most 4,000,000 tree nodes over every live object *(pending)*,
+One slider move evaluates at most 4,000,000 tree nodes over every live object (Epo 2026-12-01),
 counted at worst (Capy's `liveWork`, the exporter's `live_work`). An L-system counts its trees
 once plus the longest string's letters and the most steps drawn at any depth up to
-`max_depth`; an IFS its trees once plus 4 a chaos-game iteration (`skip` + `points`).
+`max_depth`; an IFS its trees once plus 4 a chaos-game iteration (`skip` + `points`)
+*(pending, these two costs)*.
 
 ## Engine call (fork, web player; `0.1.1-capy.8`)
 ```ts
@@ -376,3 +377,59 @@ An L-system draws with `livePath`.
   scene's cloud is one PMobject of one colour; at 5 values of each slider at least 99%
   *(pending)* of its points are within 1% of the axes' size of the chaos game's, and of those
   of theirs. `designs.LSystem` and `designs.IFS` make the very shapes Capy draws.
+
+# Addendum 4: fractals (2026-12-01, additive)
+
+One kind joins: a picture computed per pixel from a preset kernel, drawn by the page on the GPU
+over the film's region. Every earlier film stays valid and reads the same. Caps marked
+*(pending)* await Epo's sign-off. A fractal has no `map` and no `style`.
+
+## `kind: "fractal"`
+```json
+{"object": 3, "part": 0, "kind": "fractal", "kernel": "julia",
+ "box": [-3.2, 3.2, -1.8, 1.8], "window": [-1.6, 1.6, -0.9, 0.9],
+ "iterations": 300, "power": 2, "c": ["a", "b"], "cycle": 24,
+ "colors": [[0.05, 0.05, 0.2], [0.2, 0.5, 0.9], [1, 0.9, 0.5]], "inside": [0, 0, 0]}
+```
+- `kernel`: `mandelbrot`, `julia`, `newton` or `field`.
+- `box` [x0, x1, y0, y1]: where the picture is, in scene units (its image's box in a 2D scene):
+  numbers, x0 < x1, y0 < y1, each within FAR (100).
+- `window` [re0, re1, im0, im1]: four trees in the sliders, the plane at the box's left, right,
+  bottom and top edges. Of a picture w × h pixels, pixel (i, j), i from the left and j from the
+  top, is p = (re0 + (i + ½)(re1 − re0)/w, im1 − (j + ½)(im1 − im0)/h). One not finite: no value
+  (the page keeps what it drew).
+- `colors`: 2–16 *(pending)* sRGB [r, g, b] in 0–1, mixed in sRGB; `inside` one more.
+  Cyclic colours (the escape and Newton kernels) at t in [0, 1): s = t·k for k colours, the mix of
+  colour ⌊s⌋ and the next (the last's next is the first) at s − ⌊s⌋. Linear colours (`field`) at t
+  in [0, 1]: s = t·(k − 1), the mix of colour ⌊s⌋ and the next (t = 1 is the last).
+- `mandelbrot`, `julia`: `iterations` 1–2000 *(pending)*, `power` a whole number 2–8, `cycle`
+  above 0 and at most 2000 (the iterations one sweep through the colours takes). `julia` has `c`,
+  two trees in the sliders (re, im); one not finite: no value. z = 0 and c = p (mandelbrot), or
+  z = p (julia); for n = 0, 1, …, `iterations` − 1: if |z|² > 256 it escaped at n, else
+  z ← z^power + c (complex). Escaped: ν = n + 1 − ln(ln|z| / ln 16) / ln(power), the cyclic colour
+  at t = ν/`cycle` − ⌊ν/`cycle`⌋. Never escaped: `inside`.
+- `newton`: `iterations` 1–2000, `coefficients` 3–9 pairs of trees in the sliders [re, im], the
+  polynomial's from the highest power down (degree 2–8); one not finite: no value. z = p; for
+  each iteration: q = the polynomial at z and q′ its derivative (Horner); q′ = 0: it stops; the step
+  s = q/q′, z ← z − s; |s|² < 10⁻¹⁰: converged. Converged: the cyclic colour at
+  t = atan2(Im z, Re z)/2π − ⌊atan2(Im z, Re z)/2π⌋ (a root's angle). Else `inside`.
+- `field`: `f` a tree in x, y (p's coordinates) and the sliders, `range` [lo, hi] numbers,
+  lo < hi. The linear colour at t = (f − lo)/(hi − lo) kept to [0, 1]; f not finite: `inside`.
+
+## How the page draws it
+Capy generates the kernel's WGSL itself (authors never ship shaders: a field's tree becomes a
+WGSL expression in f32, the other kernels' trees are evaluated once a move and sent as numbers)
+and draws it on a WebGPU canvas laid over the box (its corners through `toCanvas`), opaque, in
+the film canvas's pixels (never more than the film's own). It covers whatever the film draws
+over the box. While a slider moves, an iterating kernel takes at most 100 iterations
+*(pending)*; 150 ms after the last move, its full count. Until `reset()`. In a 3D view, or with
+no WebGPU (or its device lost), the film's own frame stays. Per move, a fractal's trees count once
+toward the 4,000,000 nodes *(pending)*; a field's `f` runs per pixel on the GPU and counts once.
+
+## The exporter's check
+`fractal=` takes the kernel and its expressions (`window`, and `c`, `coefficients` or `f`), its
+`iterations` (300), `power` (2), `cycle` (32), `range`, `colors` and `inside`; the scene's mobject is one
+ImageMobject, its box the image's. `designs.Fractal(...)` makes that image (the very picture Capy
+draws, computed in float64 by numpy). At 5 values of each slider, the scene's image against the
+kernel's picture at the image's own pixels: at least 99% *(pending)* of the pixels within 2/255
+of each channel, and the image's box within 1% of the frame's size.

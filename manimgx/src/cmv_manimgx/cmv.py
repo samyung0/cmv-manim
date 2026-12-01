@@ -701,6 +701,13 @@ LIVE = {
     "ifs_skip": 1000,
     # one chaos-game iteration's share of the per-move budget, in tree nodes
     "ifs_iteration": 4,
+    # addendum 4, fractals (pending Epo's sign-off): an iterating kernel's iterations, the
+    # colours a fractal mixes, a Newton polynomial's coefficients (degree 2-8), an escape
+    # kernel's power
+    "iterations": 2000,
+    "colors": 16,
+    "coefficients": 9,
+    "power": 8,
 }
 NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 # Capy's graph CALLS: name -> arguments
@@ -745,6 +752,7 @@ VARIABLES = {
     "number": (),
     "lsystem": ("d",),
     "ifs": (),
+    "fractal": ("x", "y"),  # a field kernel's f reads them
 }
 SURFACES = ("surface", "surface_uv")
 # a styled kind's element variables: a style tree that reads one is per element (a Riemann
@@ -756,6 +764,8 @@ OUTPUTS = {"area": ("area",), "riemann": ("sum",), "point": ("x", "y")}
 GLYPHS = "0123456789.-,+"
 RUNG4 = ("implicit", "field", "stream", *SURFACES)
 DESIGNS = ("lsystem", "ifs")
+KERNELS = ("mandelbrot", "julia", "newton", "field")
+UNMAPPED = ("style", "number", "fractal")  # kinds in scene units, without a map
 # an L-system's letters: A-Z and a-z, and the turtle's + - [ ] |; F and G draw a step
 LETTERS = re.compile(r"[A-Za-z+\-\[\]|]*")
 DRAWS = "FG"
@@ -967,7 +977,7 @@ def check_live(meta: dict) -> None:
                 f"live object {i}'s kind is not one of {', '.join(VARIABLES)}"
             )
         m, size = e.get("map"), 12 if kind in SURFACES else 6
-        mapped = kind not in ("style", "number")
+        mapped = kind not in UNMAPPED
         if mapped and not (
             isinstance(m, list) and len(m) == size and all(map(_number, m))
         ):
@@ -985,6 +995,9 @@ def check_live(meta: dict) -> None:
             continue
         if kind in DESIGNS:
             check_design(e, kind, names, what)
+            continue
+        if kind == "fractal":
+            check_fractal(e, names, what)
             continue
         if kind == "point":
             at = e.get("at")
@@ -1056,6 +1069,9 @@ def live_work(e: dict) -> int:
         # its trees once, then each iteration of the chaos game as 4 nodes
         work = sum(sum(map(_nodes, m)) for m in e["maps"]) + trees("weights")
         work += LIVE["ifs_iteration"] * (e["skip"] + e["points"])
+    elif kind == "fractal":
+        # its trees once a move (a field's f once per pixel, on the GPU)
+        work = sum(map(_nodes, fractal_trees(e)))
     style = e.get("style", {})
     for key in ("fill", "stroke"):
         c = style.get(key)
@@ -1216,6 +1232,60 @@ def check_design(e: dict, kind: str, names: list, what: str) -> None:
     _trees(e, "start", 2, own, what)
     if "d" in names:
         raise Invalid(f"{what} has a slider named d, its own variable")
+
+
+def _color(v) -> bool:
+    return isinstance(v, list) and len(v) == 3 and all(_number(x) and 0 <= x <= 1 for x in v)
+
+
+def check_fractal(e: dict, names: list, what: str) -> None:
+    """Invalid unless a fractal keeps addendum 4's rules."""
+    kernel, box, colors = e.get("kernel"), e.get("box"), e.get("colors")
+    if kernel not in KERNELS:
+        raise Invalid(f"{what}'s kernel is not one of {', '.join(KERNELS)}")
+    if "style" in e:
+        raise Invalid(f"{what} has a style (a fractal's colours are its own)")
+    if not (isinstance(box, list) and len(box) == 4 and _range(box[:2]) and _range(box[2:])):
+        raise Invalid(f"{what}'s box is not [x0, x1, y0, y1], x0 < x1, y0 < y1")
+    if any(abs(x) > 100 for x in box):
+        raise Invalid(f"{what}'s box is past 100 scene units")
+    _trees(e, "window", 4, names, what)
+    if not (isinstance(colors, list) and 2 <= len(colors) <= LIVE["colors"]):
+        raise Invalid(f"{what}'s colors are not 2 to {LIVE['colors']}")
+    if not all(map(_color, [*colors, e.get("inside")])):
+        raise Invalid(f"{what} has a colour (or its inside) that is not [r, g, b] in 0-1")
+    if kernel == "field":
+        if not _range(e.get("range")):
+            raise Invalid(f"{what}'s range is not [lo, hi], lo < hi")
+        check_tree(e.get("f"), ["x", "y", *names], f"{what}'s f")
+        return
+    if not _integer(e.get("iterations"), 1, LIVE["iterations"]):
+        raise Invalid(f"{what}'s iterations are not 1 to {LIVE['iterations']}")
+    if kernel == "newton":
+        cs, cap = e.get("coefficients"), LIVE["coefficients"]
+        if not (isinstance(cs, list) and 3 <= len(cs) <= cap):
+            raise Invalid(f"{what}'s coefficients are not 3 to {cap}")
+        for c in cs:
+            if not (isinstance(c, list) and len(c) == 2):
+                raise Invalid(f"{what}'s coefficient is not two trees [re, im]")
+            for t in c:
+                check_tree(t, names, f"{what}'s coefficients")
+        return
+    if not _integer(e.get("power"), 2, LIVE["power"]):
+        raise Invalid(f"{what}'s power is not 2 to {LIVE['power']}")
+    cycle = e.get("cycle")
+    if not (_number(cycle) and 0 < cycle <= LIVE["iterations"]):
+        raise Invalid(f"{what}'s cycle is not above 0 and at most {LIVE['iterations']}")
+    if kernel == "julia":
+        _trees(e, "c", 2, names, what)
+
+
+def fractal_trees(e: dict) -> list:
+    """A fractal's trees: its window and its kernel's own."""
+    own = {"julia": e.get("c", []), "field": [e.get("f")]}.get(e["kernel"], [])
+    if e["kernel"] == "newton":
+        own = [t for c in e["coefficients"] for t in c]
+    return [*e["window"], *own]
 
 
 def check_style(e: dict, kind: str, names: list, what: str) -> None:

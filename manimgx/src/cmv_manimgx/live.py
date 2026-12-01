@@ -346,6 +346,7 @@ def live(
     style: dict | None = None,
     lsystem: dict | None = None,
     ifs: dict | None = None,
+    fractal: dict | None = None,
     label: str = "",
 ):
     """Make `mobject` live: one of `at` (a point), `y` (a graph), `xy` (a parametric curve),
@@ -369,6 +370,7 @@ def live(
             "number": number,
             "lsystem": lsystem,
             "ifs": ifs,
+            "fractal": fractal,
         }.items()
         if v is not None
     }
@@ -380,7 +382,7 @@ def live(
     if len(given) != 1:
         raise ValueError(
             "a live object is one of at=, y=, xy=, area=, riemann=, implicit=, field=, "
-            "stream=, z=, xyz=, number=, lsystem= or ifs=, or style= alone"
+            "stream=, z=, xyz=, number=, lsystem=, ifs= or fractal=, or style= alone"
         )
     key, expr = next(iter(given.items()))
     kind = {
@@ -404,6 +406,7 @@ def live(
             "surface_uv",
             "number",
             "style",
+            "fractal",
             *cmv.DESIGNS,
         ):
             raise ValueError("it needs its axes=")
@@ -425,6 +428,11 @@ def live(
         )
     if kind in cmv.SURFACES:
         paint(mobject, entry, name)
+    if kind == "fractal":
+        from manimgx import ImageMobject
+
+        if not isinstance(members[0], ImageMobject):
+            raise ValueError(f"{name}: a live fractal is one ImageMobject")
     if kind == "ifs":
         from manimgx import PMobject
 
@@ -440,7 +448,7 @@ def live(
     if any(e["entry"]["object"] == oid for e in LIVES):
         raise ValueError(f"{name}: its object is live already")
     # the header's order: object, part, kind, map, then the kind's own fields
-    mapped = {} if kind in ("number", "style") else {"map": None}
+    mapped = {} if kind in cmv.UNMAPPED else {"map": None}
     entry = {"object": oid, "part": 0, "kind": kind, **mapped, **entry}
     own = (*cmv.VARIABLES[kind], *cmv.ELEMENTS.get(kind, ()), "r", *cmv.CONSTANTS)
     own += tuple(entry.get("from", {}))
@@ -484,6 +492,7 @@ def declare(kind, expr, extra: dict, mobject) -> dict:
         "style": (),
         "lsystem": (),
         "ifs": (),
+        "fractal": (),
     }[kind]
     if wrong := [k for k, v in extra.items() if v is not None and k not in allowed]:
         raise ValueError(f"a {kind} doesn't take {', '.join(wrong)}")
@@ -516,6 +525,8 @@ def declare(kind, expr, extra: dict, mobject) -> dict:
         return {"at": trees(2, sliders)}
     if kind in cmv.DESIGNS:
         return designs.declare(kind, expr, sliders, parse)
+    if kind == "fractal":
+        return designs.declare_fractal(expr, sliders, parse)
     if kind == "style":
         return {}
     if kind == "number":
@@ -738,7 +749,7 @@ def settle(update, records: dict[int, int], at: float) -> None:
                 "hide": hide,
                 **{k: entry[k] for k in keys[at:]},
             }
-        if entry["kind"] in ("number", "style"):  # in scene units, no map
+        if entry["kind"] in cmv.UNMAPPED:  # in scene units, no map
             from manimgx import config
 
             size = max(config.frame_width, config.frame_height)
@@ -750,6 +761,8 @@ def settle(update, records: dict[int, int], at: float) -> None:
                 ][-1]
                 point = num.get_critical_point([*entry["edge"], 0])
                 entry["anchor"] = [number(round(float(v), 6)) for v in point[:2]]
+            if entry["kind"] == "fractal":
+                entry["box"] = [number(round(v, 6)) for v in designs.image_box(obj["mob"])]
         elif obj["axes"] is None:  # a field, streamlines or a surface in scene units
             from manimgx import config
 
@@ -971,6 +984,8 @@ def shown(mob) -> list:
 def disagreement(obj, env) -> float:
     """How far (scene units) the mobject is from its expression at these slider values."""
     e, mob = obj["entry"], obj["mob"]
+    if e["kind"] == "fractal":
+        return fractal_off(obj, env)
     m, kind = e["map"], e["kind"]
     if kind in cmv.DESIGNS:
         return design_off(obj, env)
@@ -1314,6 +1329,19 @@ def design_off(obj, env) -> float:
     theirs = np.asarray(mob.points, float)[:, :2]
     worst = min(designs.near_share(mine, theirs, tol), designs.near_share(theirs, mine, tol))
     return 0.0 if worst >= designs.CLOUD_SHARE else np.inf
+
+
+def fractal_off(obj, env) -> float:
+    """The scene's image against the kernel's picture at its pixels (the tolerance past, unless
+    PIXEL_SHARE of them are within PIXEL_OFF), and its box against the entry's."""
+    e, mob = obj["entry"], obj["mob"]
+    box = max(abs(a - b) for a, b in zip(designs.image_box(mob), e["box"]))
+    theirs = np.asarray(mob.pixel_array)[:, :, :3].astype(np.int64)
+    mine = designs.picture_at(e, env, evaluate, (theirs.shape[1], theirs.shape[0]))
+    if mine is None:
+        return box  # no value: Capy keeps what it drew last
+    near = (np.abs(mine.astype(np.int64) - theirs) <= designs.PIXEL_OFF).all(2).mean()
+    return box if near >= designs.PIXEL_SHARE else np.inf
 
 
 def header(slides: list[list]) -> dict:

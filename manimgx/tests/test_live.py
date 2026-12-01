@@ -605,3 +605,58 @@ def test_an_lsystem_that_outgrows_the_caps_is_refused_at_declaring():
     with pytest.raises(ValueError, match="grows past"):
         live(m.VMobject(), lsystem={"axiom": "F", "rules": {"F": "F+F-F-F+F"},
              "angle": "90", "depth": "floor(k)", "step": "1"})  # fmt: skip
+
+
+def test_a_fractal_picture_escapes_and_converges_as_capy_draws_it():
+    from cmv_manimgx.designs import picture
+
+    black, white = [0, 0, 0], [1, 1, 1]
+    # the Mandelbrot set's middle never escapes; far out escapes at once: n = 0, ν < 1
+    m = picture("mandelbrot", [-0.1, 0.1, -0.1, 0.1], (1, 1), colors=[black, white],
+                inside=[0, 0, 1], iterations=50)  # fmt: skip
+    assert m.tolist() == [[[0, 0, 255]]]
+    # z^2 - 1 by Newton from 2: converges to the root 1 at angle 0, the first colour
+    n = picture("newton", [1.5, 2.5, -0.5, 0.5], (1, 1), colors=[white, black],
+                inside=black, iterations=40, coefficients=[[1, 0], [0, 0], [-1, 0]])  # fmt: skip
+    assert n.tolist() == [[[255, 255, 255]]]
+    # a field half way through its range mixes its two colours
+    f = picture("field", [0, 1, 0, 1], (1, 1), colors=[black, white], inside=black,
+                f=lambda x, y: x, range=(0, 1))  # fmt: skip
+    assert f.tolist() == [[[128, 128, 128]]]
+
+
+FRACTAL = """
+from manimgx import *
+from cmv_manimgx import live, slider
+from cmv_manimgx.designs import Fractal
+
+COLORS = [[0.05, 0.05, 0.2], [0.2, 0.5, 0.9], [1, 0.9, 0.5]]
+
+
+class Live(Scene):
+    def construct(self):
+        a = ValueTracker(-0.8)
+        slider(a, -0.9, -0.6, label="a")
+        image = always_redraw(lambda: Fractal("julia", (-1.6, 1.6, -0.9, 0.9), (-3.2, 3.2, -1.8, 1.8),
+                              pixels=(96, 54), c=(a.get_value(), 0.156), iterations=80,
+                              colors=COLORS, inside=[0, 0, 0]))
+        live(image, fractal={"kernel": "julia", "window": ("-1.6", "1.6", "-0.9", "0.9"),
+             "c": ("a", "0.156"), "iterations": 80, "colors": COLORS, "inside": [0, 0, 0]})
+        self.add(image)
+        self.wait(0.2)
+"""
+
+
+def test_a_fractal_exports_with_its_images_box(tmp_path):
+    run = export(tmp_path, FRACTAL)
+    assert run.returncode == 0, run.stderr
+    (julia,) = cmv.validate((tmp_path / "film.cmv").read_bytes())["live"]
+    assert julia["kind"] == "fractal" and "map" not in julia
+    assert julia["box"] == [-3.2, 3.2, -1.8, 1.8] and julia["c"] == ["a", 0.156]
+    assert julia["power"] == 2 and julia["cycle"] == 32
+
+
+def test_a_fractal_that_disagrees_with_its_scene_fails_the_export(tmp_path):
+    run = export(tmp_path, FRACTAL.replace('"c": ("a", "0.156")', '"c": ("a+0.1", "0.156")'))
+    assert run.returncode != 0
+    assert "live fractal" in run.stderr, run.stderr[-2000:]

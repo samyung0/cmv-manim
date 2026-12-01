@@ -18,6 +18,13 @@
 - `validate()` refuses live objects that would evaluate more than 4,000,000 tree nodes a slider
   move, counted as Capy counts them (an implicit curve's fine cells times 10, a Riemann sum's
   1000 rectangles, a style's trees once per element).
+- `live(…, lsystem={…})` and `live(…, ifs={…})`: an L-system drawn by a turtle and an IFS's point
+  cloud by the chaos game (`designs.LSystem`, `designs.IFS` make the shapes Capy draws); an
+  L-system that outgrows 200,000 letters or 20,000 steps is refused, counted without expanding.
+  Format addendum 3.
+- `live(image, fractal={…})`: a Mandelbrot or Julia set, Newton's basins or a colour field the
+  page draws on the GPU over the image's box; `designs.Fractal` makes the image (numpy, float64)
+  and the check compares its pixels at 5 values of each slider. Format addendum 4.
 
 ## 0.3.0
 
