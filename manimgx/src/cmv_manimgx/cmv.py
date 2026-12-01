@@ -684,7 +684,7 @@ LIVE = {
     "glyph_size": 10,
     "anchor": 100,
     # one slider move's worst case over every live object, in tree nodes evaluated
-    # (live_work; pending Epo's sign-off), and an implicit curve's evaluations per fine
+    # (live_work; Epo 2026-12-01), and an implicit curve's evaluations per fine
     # cell at worst (its corner, four halvings on two crossed edges, a saddle's middle)
     "work": 4_000_000,
     "implicit_evaluations": 10,
