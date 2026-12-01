@@ -46,7 +46,9 @@ A page plays a film with its own controls, so the film says what they show. The 
 them from the scene, as ManimGX makes them:
 
 - **slides**: the scene's sections (`self.next_section("Title")`), when it has more than one. Capy
-  steps through them, stopping at the end of each.
+  steps through them, stopping at the end of each.  A slide with nothing to narrate can be a single frame: add its objects and wait one frame
+  (`self.add(…)`, then `self.wait(1 / config.frame_rate)`). Capy opens it on that frame with
+  its sliders, with no fade in.
 - **captions**: `self.add_subcaption("Text", duration=2)`.
 - **sound**: `self.add_sound("chime.wav")` (and ManimGX's speech). A video film carries it as
   AAC; a drawn film, as ManimGX's player is given it.
