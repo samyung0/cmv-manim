@@ -11,6 +11,10 @@ dependencies = [
     "zstandard",
 ]
 
+[project.optional-dependencies]
+# `cmv-manimgx inspect`: drives the installed Google Chrome (no browser download)
+inspect = ["playwright"]
+
 [dependency-groups]
 dev = ["pytest"]
 

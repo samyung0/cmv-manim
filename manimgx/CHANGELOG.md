@@ -9,6 +9,13 @@
 
 ### Added
 
+- `cmv-manimgx preview scene.py [Scene]` (or `preview film.cmv`): a local page that plays the film
+  in Capy's own player (a build of Capy Notebook's, in `preview/`), exported again on each save
+  of the scene or a module beside it that it imports, keeping its time and slide; an export's
+  error shows above the last good film. `cmv-manimgx inspect film.cmv [-t …] [--set name=value]`:
+  the frames that player shows, as storyboard sheets, from headless Google Chrome (the `inspect`
+  extra, Playwright).
+
 - `live()` for an implicit curve (`implicit=`), a vector field (`field=`, an
   `ArrowVectorField`), streamlines (`stream=`, `StreamLines`), a surface z = f(x, y) (`z=`) and a
   parametric surface (`xyz=`), on 2D or 3D axes (a 12-number map) or in scene units; each checked
