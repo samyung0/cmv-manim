@@ -239,6 +239,9 @@ def export(
                 run.film = Film(take=f.write)
             instance = kind(file_writer_config={"write_to_movie": False})
             instance.run()
+            # ManimGL's run() swallows Ctrl+C and returns: never write a cut film
+            if instance.file_writer.ended_with_interrupt:
+                raise KeyboardInterrupt
             run.flush_video()
             wav = run.sound(instance)
             if run.film is not None:

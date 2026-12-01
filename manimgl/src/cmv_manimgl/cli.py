@@ -70,9 +70,12 @@ def main(argv: list[str] | None = None) -> None:
         paths=args.path,
     )
     out = args.out or f"{args.name or Path(args.scene).stem}.cmv"
-    summary = export(
-        args.scene, str(Path(out).resolve()), name=args.name, settings=settings
-    )
+    try:
+        summary = export(
+            args.scene, str(Path(out).resolve()), name=args.name, settings=settings
+        )
+    except KeyboardInterrupt:
+        sys.exit("stopped: no film written")
     if args.json:
         print(json.dumps(summary))
         return
