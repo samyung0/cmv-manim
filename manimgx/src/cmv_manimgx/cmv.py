@@ -1063,7 +1063,7 @@ def live_work(e: dict) -> int:
         work = _nodes(e["value"])
     elif kind == "lsystem":
         # its trees once, then each letter of its longest string and each step it draws
-        longest, steps = lsystem_growth(e["axiom"], e["rules"], e["max_depth"])
+        longest, steps = lsystem_growth(e["axiom"], e["rules"], int(e["max_depth"]))
         work = _nodes(e["depth"]) + sum(_nodes(e[k]) for k in ("angle", "step", "heading"))
         work += trees("start") + int(longest + steps)
     elif kind == "ifs":

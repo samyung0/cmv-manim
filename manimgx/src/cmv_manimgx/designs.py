@@ -111,6 +111,8 @@ def chaos(
 ) -> np.ndarray:
     """The chaos game's points (n × 2, the design's units): from (0, 0), each iteration applies
     a map picked by weight; the first `skip` are dropped. Empty if no weight is above 0."""
+    # whole numbers may come as floats (3.0), as JavaScript and Go read them
+    points, skip, seed = int(points), int(skip), int(seed)
     w = [v if math.isfinite(v) and v > 0 else 0.0 for v in map(float, weights)]
     total = sum(w)
     if not total > 0:
@@ -266,7 +268,7 @@ def lines_at(e: dict, env: dict, evaluate) -> list[np.ndarray] | None:
     d = float(evaluate(e["depth"], env))
     if not math.isfinite(d):
         return None
-    d = min(max(math.floor(d), 0), e["max_depth"])
+    d = min(max(math.floor(d), 0), int(e["max_depth"]))
     own = dict(env, d=d)
     angle, step, heading = (float(evaluate(e[k], own)) for k in ("angle", "step", "heading"))
     start = [float(evaluate(t, own)) for t in e["start"]]
