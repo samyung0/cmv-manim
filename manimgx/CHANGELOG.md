@@ -15,6 +15,9 @@
   DecimalNumber written again from its characters' outlines, showing an expression of the
   sliders and of other live objects' outputs (an area's or Riemann sum's signed size, a point's
   x or y). Each checked against the scene at export; `validate()` checks the format's addendum 2.
+- `validate()` refuses live objects that would evaluate more than 4,000,000 tree nodes a slider
+  move, counted as Capy counts them (an implicit curve's fine cells times 10, a Riemann sum's
+  1000 rectangles, a style's trees once per element).
 
 ## 0.3.0
 

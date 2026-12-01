@@ -132,7 +132,10 @@ tagged objects as the objects' note last had them, "objects": [{"id", …}, …]
     atan2 pow min max with 2. At most 512 nodes (each number, name and array) and 32 deep (a
     leaf is 1 deep); the sliders' and live objects' JSON together at most 32 KiB, as JavaScript's
     JSON.stringify writes it (UTF-8 bytes), numbers' glyphs apart (at most 64 KiB together). A
-    slider's name is none of the ops' or functions'.
+    slider's name is none of the ops' or functions'. One slider move evaluates at most 4,000,000
+    tree nodes over every live object, counted at worst (`live_work`: each tree's nodes times
+    its kind's evaluations, an implicit curve's fine cells times 10, a Riemann sum's 1000
+    rectangles; a style's trees once per element).
 """
 
 import json
@@ -672,6 +675,11 @@ LIVE = {
     "glyph_json": 64 << 10,
     "glyph_size": 10,
     "anchor": 100,
+    # one slider move's worst case over every live object, in tree nodes evaluated
+    # (live_work; pending Epo's sign-off), and an implicit curve's evaluations per fine
+    # cell at worst (its corner, four halvings on two crossed edges, a saddle's middle)
+    "work": 4_000_000,
+    "implicit_evaluations": 10,
 }
 NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 # Capy's graph CALLS: name -> arguments
@@ -971,7 +979,54 @@ def check_live(meta: dict) -> None:
                 check_tree(t, own, f"{what}'s xy")
         else:
             check_tree(e.get("y"), own, f"{what}'s y")
+    if sum(live_work(e) for e in live) > LIVE["work"]:
+        raise Invalid(f"the live objects evaluate more than {LIVE['work']} tree nodes a move")
     check_outputs(live)
+
+
+def _nodes(tree) -> int:
+    return 1 + sum(map(_nodes, tree[1:])) if isinstance(tree, list) else 1
+
+
+def live_work(e: dict) -> int:
+    """A checked live object's worst case for one slider move, as Capy counts it: each
+    tree's nodes times how often its builder evaluates it; a style's trees once per
+    element (a Riemann sum's rectangles, at most 1000, a field's arrows)."""
+    kind, trees = e["kind"], lambda key: sum(map(_nodes, e[key]))
+    cells = lambda key: e[key][0] * e[key][1]  # noqa: E731
+    elements, work = 1, 0
+    if kind == "point":
+        work = trees("at")
+    elif kind in ("graph", "area"):
+        work = e["samples"] * _nodes(e["y"])
+    elif kind == "curve":
+        work = e["samples"] * trees("xy")
+    elif kind == "riemann":
+        elements = 1000
+        work = _nodes(e["n"]) + elements * _nodes(e["y"])
+    elif kind == "implicit":
+        work = LIVE["implicit_evaluations"] * cells("grid") * _nodes(e["f"])
+    elif kind == "field":
+        elements = cells("arrows")
+        work = elements * (trees("uv") + _nodes(e["length"]))
+    elif kind == "stream":
+        work = cells("lines") * e["steps"] * trees("uv")
+    elif kind in SURFACES:
+        corners = (e["grid"][0] + 1) * (e["grid"][1] + 1)
+        work = corners * (trees("xyz") if kind == "surface_uv" else _nodes(e["z"]))
+    elif kind == "number":
+        work = _nodes(e["value"])
+    style = e.get("style", {})
+    for key in ("fill", "stroke"):
+        c = style.get(key)
+        if isinstance(c, list):
+            work += elements * sum(map(_nodes, c))
+        elif isinstance(c, dict):
+            work += elements * _nodes(c["t"])
+    for key in ("fill_opacity", "stroke_opacity", "stroke_width"):
+        if key in style:
+            work += elements * _nodes(style[key])
+    return work
 
 
 def check_rung4(e: dict, kind: str, own: list, names: list, what: str) -> None:
