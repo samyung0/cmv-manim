@@ -453,8 +453,8 @@ def _iterate(out, p, z0, c, step, stop, degree, iterations, cycle, colors) -> No
     for n in builtins.range(iterations):
         if escape:
             r2 = z.real**2 + z.imag**2
-            bad = left & ~np.isfinite(r2)
-            hit = left & np.isfinite(r2) & (r2 > r2_out)
+            bad = left & ~_finite32(r2)
+            hit = left & ~bad & (r2 > r2_out)
             t[bad] = n
             t[hit] = (
                 n
@@ -465,14 +465,18 @@ def _iterate(out, p, z0, c, step, stop, degree, iterations, cycle, colors) -> No
             done |= bad | hit
         if not left.any():
             break
-        nxt = np.asarray(step(z[left], cc[left], w[left], p[left]), complex)
+        # a step that reads none of z, c, w, p is one number: every pixel's
+        nxt = np.broadcast_to(
+            np.asarray(step(z[left], cc[left], w[left], p[left]), complex),
+            z[left].shape,
+        )
         if not escape:
             s = nxt - z[left]
         w[left], z[left] = z[left], nxt
         if not escape:
             d = s.real**2 + s.imag**2
             zz = nxt.real**2 + nxt.imag**2
-            stuck = ~np.isfinite(d) | ~np.isfinite(zz)
+            stuck = ~_finite32(d) | ~_finite32(zz)
             hit = ~stuck & (d < stop["converge"])
             idx = np.flatnonzero(left)
             t.flat[idx[hit]] = (
@@ -485,6 +489,15 @@ def _iterate(out, p, z0, c, step, stop, degree, iterations, cycle, colors) -> No
     if escape:
         t = t / cycle
     out[done] = _mix(colors, (t[done] - np.floor(t[done])) * len(colors), True)
+
+
+F32_MAX = 3.4028234663852886e38
+
+
+def _finite32(v):
+    """Finite where Capy's shader, in f32, still has a number: a |z|² past f32's largest is
+    infinite there."""
+    return np.isfinite(v) & (np.abs(v) <= F32_MAX)
 
 
 def cpow(a, n: int):

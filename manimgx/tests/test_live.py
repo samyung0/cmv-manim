@@ -701,6 +701,17 @@ def test_an_iterate_picture_escapes_first_counts_overflow_as_escaped_and_converg
     assert n.tolist() == [[[255, 255, 255]]]
 
 
+def test_a_step_that_reads_no_pixel_converges_everywhere_at_once():
+    from cmv_manimgx.designs import picture
+
+    black, white = [0, 0, 0], [1, 1, 1]
+    # z <- i from z0 = i: converged at count 0, coloured by i's angle (a quarter turn)
+    a = picture("iterate", [0, 1, 0, 1], (2, 1), colors=[black, white], inside=[0, 0, 1],
+                iterations=5, z0=1j, c=0, step=lambda z, c, w, p: 1j,
+                stop={"converge": 1e-6, "color": "angle"})  # fmt: skip
+    assert a.tolist() == [[[128, 128, 128], [128, 128, 128]]]
+
+
 def test_a_complex_tree_evaluates_as_its_numpy_formula():
     from cmv_manimgx.designs import complex_value
 

@@ -1334,13 +1334,21 @@ def _whole(v, lo: int, hi: int, ranges: dict) -> bool:
 
 def step_cost(tree, ranges: dict) -> float:
     """A checked complex tree's GPU cost per evaluation, as Capy counts it (about complex
-    adds): `^` squares and multiplies by its largest exponent's bits."""
+    adds): `^` squares and multiplies at its costliest exponent (a slider's range rounded half
+    to even, as the shader rounds; 15 costs more than 16)."""
     if not isinstance(tree, list):
         return 0
     op, args = tree[0], tree[1:]
     if op == "^":
-        e = round(ranges[args[1]][1]) if isinstance(args[1], str) else int(args[1])
-        steps = e.bit_length() + e.bit_count() - 1 if e else 0
+        n = args[1]
+        lo, hi = (
+            (round(ranges[n][0]), round(ranges[n][1]))
+            if isinstance(n, str)
+            else (int(n),) * 2
+        )
+        steps = max(
+            e.bit_length() + e.bit_count() - 1 if e else 0 for e in range(lo, hi + 1)
+        )
         return step_cost(args[0], ranges) + COMPLEX_COST["*"] * steps
     times = len(args) - 1 if op in ("+", "*") else 1
     return sum(step_cost(a, ranges) for a in args) + COMPLEX_COST.get(op, 1) * times

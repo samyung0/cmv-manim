@@ -474,9 +474,12 @@ plain counts without a `degree`; caps marked *(pending)* await his sign-off.
     converged at n, the cyclic colour at t = n/`cycle` (`count`) or atan2(Im z, Re z)/2π
     (`angle`), each less ⌊t⌋.
   - Never escaped nor converged: `inside`.
+  - A |z|² or |s|² past f32's largest (3.4028234663852886 × 10³⁸) counts as not finite, as it
+    is on the GPU, which computes in f32.
 - **GPU work** *(pending)*: `iterations` × (the step's cost + 25) at most 160,000, the cost
   summed over its ops: `*` 2, `/` 4, `exp` 11, `sin`, `cos`, `sinh`, `cosh` 16, `^`e 2·(e's
-  bits + its one bits − 1) (by a slider, its largest value rounded), an n-argument `+` or `*`
+  bits + its one bits − 1) (by a slider, the costliest whole number in its range rounded half
+  to even: 15 costs more than 16), an n-argument `+` or `*`
   n − 1 times, every other op 1. About 480 ms for a settle draw at 1920×1080 on an M1 (Capy's
   bench/manim/reports/2026-12-03-iterate-gpu-cost.md).
 

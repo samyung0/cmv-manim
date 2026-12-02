@@ -453,7 +453,9 @@ def live(
     # the header's order: object, part, kind, map, then the kind's own fields
     mapped = {} if kind in cmv.UNMAPPED else {"map": None}
     entry = {"object": oid, "part": 0, "kind": kind, **mapped, **entry}
-    own = (*cmv.VARIABLES[kind], *cmv.ELEMENTS.get(kind, ()), "r", *cmv.CONSTANTS)
+    own = (*cmv.VARIABLES[kind], *cmv.ELEMENTS.get(kind, ()), *cmv.CONSTANTS)
+    if kind == "field":
+        own += ("r",)  # its length reads r
     if entry.get("kernel") == "iterate":
         own += cmv.COMPLEX_NAMES
     own += tuple(entry.get("from", {}))
