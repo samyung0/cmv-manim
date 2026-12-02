@@ -433,3 +433,60 @@ ImageMobject, its box the image's. `designs.Fractal(...)` makes that image (the 
 draws, computed in float64 by numpy). At 5 values of each slider, the scene's image against the
 kernel's picture at the image's own pixels: at least 99% *(pending)* of the pixels within 2/255
 of each channel, and the image's box within 1% of the frame's size.
+
+# Addendum 5: iterate fractals (2026-12-03, additive)
+
+A fractal's fifth kernel: the film's own complex formula. Every earlier film stays valid and
+reads the same. Decided by Epo 2026-12-03: whole-number powers only, `w`, 64 nodes a tree,
+plain counts without a `degree`; caps marked *(pending)* await his sign-off.
+
+## `kernel: "iterate"`
+```json
+{"object": 4, "part": 0, "kind": "fractal", "kernel": "iterate",
+ "box": [-4, 4, -2.25, 2.25], "window": [-2.5, 1.5, -1.3, 0.6],
+ "z0": 0, "c": "p",
+ "step": ["+", ["^", ["+", ["abs", ["re", "z"]], ["*", "i", ["abs", ["im", "z"]]]], "n"], "c"],
+ "stop": {"escape": 16}, "degree": "n",
+ "iterations": 300, "cycle": 32, "colors": [[0, 0, 0.3], [1, 0.8, 0]], "inside": [0, 0, 0]}
+```
+(Burning Ship with a power slider `n`.) `box`, `window`, `colors`, `inside`, `iterations` and
+`cycle` are as addendum 4's escape kernels; the window's trees stay real.
+
+- **Complex trees** `z0`, `c` and `step`: the tree shape above, but every value is complex. At
+  most 64 nodes each.
+  - Names: `p` (the pixel's point), `i`, `pi`, `e` and the sliders (real, read as x + 0i); `step`
+    also `z`, `c` and `w` (the previous z).
+  - Ops: `+`, `*` (two or more), `-`, `/`, `neg`; `re`, `im`, `conj`, `abs` (the modulus), each a
+    complex number with no imaginary part but `conj`; `exp`, `sin`, `cos`, `sinh`, `cosh`; `^`,
+    whose exponent is a whole number 0–16 or a slider whose range lies in 0–16 (rounded half to
+    even), computed by squaring and multiplying.
+  - Not allowed: `ln`, `sqrt`, `arg` and real powers, whose branch cuts land differently in f32
+    and float64.
+  - A slider may not be named `z`, `c`, `p`, `w`, `i`, `re`, `im` or `conj` in a film with an
+    iterate fractal's object.
+- **The loop:** z = `z0`(p), c = `c`(p), w = 0; for n = 0, 1, …, `iterations` − 1, by `stop`:
+  - `{"escape": R}`, R 2–10⁴ *(pending)*. First |z|²: not finite, it escaped at n with ν = n;
+    above R², it escaped at n with ν = n + 1 − ln(ln|z| / ln R) / ln d where `degree` d is given
+    (a whole number 2–16 or a slider whose range lies in 2–16, rounded), else ν = n. Then
+    w ← z, z ← `step`. Escaped: the cyclic colour at t = ν/`cycle` − ⌊ν/`cycle`⌋.
+  - `{"converge": ε, "color": "count" | "angle"}`, ε 10⁻¹⁰–10⁻² *(pending)*, no `degree`. The
+    step s = `step` − z; w ← z, z ← `step`. |s|² or |z|² not finite: `inside`. |s|² < ε:
+    converged at n, the cyclic colour at t = n/`cycle` (`count`) or atan2(Im z, Re z)/2π
+    (`angle`), each less ⌊t⌋.
+  - Never escaped nor converged: `inside`.
+- **GPU work** *(pending)*: `iterations` × (the step's cost + 25) at most 160,000, the cost
+  summed over its ops: `*` 2, `/` 4, `exp` 11, `sin`, `cos`, `sinh`, `cosh` 16, `^`e 2·(e's
+  bits + its one bits − 1) (by a slider, its largest value rounded), an n-argument `+` or `*`
+  n − 1 times, every other op 1. About 480 ms for a settle draw at 1920×1080 on an M1 (Capy's
+  bench/manim/reports/2026-12-03-iterate-gpu-cost.md).
+
+The page writes the trees as WGSL in f32 (vec2f), the sliders' values as the shader's numbers.
+Per move, the trees count once toward the 4,000,000 nodes, as a field's `f`.
+
+## The exporter's check
+`fractal={"kernel": "iterate", …}` takes `window`, `z0`, `c` and `step` as expressions (complex
+for the last three: `"(abs(re(z)) + i*abs(im(z)))^n + c"`), `stop`, `degree` (a number or a
+slider's name), `iterations` (300), `cycle` (32), `colors` and `inside`. `designs.Fractal("iterate",
+…)` draws the image from `z0` and `c` (numbers or functions of p) and `step` (a function of z,
+c, w and p, each the pixels still iterating), in float64. The check is addendum 4's: at 5 values
+of each slider, 99% of the image's pixels within 2/255 of the formula's picture.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- A live fractal is checked at each slider its window, `c` or coefficients read; it was only
+  checked at their first values.
+
 ### Changed
 
 - `export.configure()`, `notes()`, `drawn_film()` and `video_chunk()` split out of `export()`
@@ -34,6 +39,9 @@
   cloud by the chaos game (`designs.LSystem`, `designs.IFS` make the shapes Capy draws); an
   L-system that outgrows 200,000 letters or 20,000 steps is refused, counted without expanding.
   Format addendum 3.
+- `live(image, fractal={"kernel": "iterate", …})` and `designs.Fractal("iterate", …)`: a fractal
+  from the film's own complex formula (`z0`, `c`, `step`: Burning Ship, Tricorn, Phoenix, Nova…),
+  escaping or converging; the format's addendum 5. `validate()` checks its rules.
 - `live(image, fractal={…})`: a Mandelbrot or Julia set, Newton's basins or a colour field the
   page draws on the GPU over the image's box; `designs.Fractal` makes the image (numpy, float64)
   and the check compares its pixels at 5 values of each slider. Format addendum 4.
