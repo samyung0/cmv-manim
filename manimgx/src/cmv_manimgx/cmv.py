@@ -709,6 +709,16 @@ LIVE = {
     "colors": 16,
     "coefficients": 9,
     "power": 8,
+    # addendum 5, iterate fractals (Epo 2026-12-03, D1 and D3; the rest pending his
+    # sign-off): a complex tree's nodes, a power's exponent, the escape radius, the
+    # convergence ε, and the settle draw's GPU work per pixel (iterations × (the step's
+    # cost + one iteration's own), Capy's bench/manim/reports/2026-12-03-iterate-gpu-cost.md)
+    "complex_nodes": 64,
+    "exponent": 16,
+    "escape": 1e4,
+    "converge": (1e-10, 1e-2),
+    "gpu_work": 160_000,
+    "loop_cost": 25,
 }
 NAME = re.compile(r"[a-z][a-z0-9_]{0,15}")
 # Capy's graph CALLS: name -> arguments
@@ -765,7 +775,14 @@ OUTPUTS = {"area": ("area",), "riemann": ("sum",), "point": ("x", "y")}
 GLYPHS = "0123456789.-,+"
 RUNG4 = ("implicit", "field", "stream", *SURFACES)
 DESIGNS = ("lsystem", "ifs")
-KERNELS = ("mandelbrot", "julia", "newton", "field")
+KERNELS = ("mandelbrot", "julia", "newton", "field", "iterate")
+# an iterate fractal's complex functions (no ln, sqrt, arg or real powers: their branch cuts
+# land differently in f32 and f64), its own names, and each op's GPU cost in complex adds
+COMPLEX_FUNCTIONS = dict.fromkeys(
+    ("re", "im", "conj", "abs", "exp", "sin", "cos", "sinh", "cosh"), 1
+)
+COMPLEX_NAMES = ("z", "c", "p", "w", "i")
+COMPLEX_COST = {"*": 2, "/": 4, "exp": 11, "sin": 16, "cos": 16, "sinh": 16, "cosh": 16}
 UNMAPPED = ("style", "number", "fractal")  # kinds in scene units, without a map
 # an L-system's letters: A-Z and a-z, and the turtle's + - [ ] |; F and G draw a step
 LETTERS = re.compile(r"[A-Za-z+\-\[\]|]*")
@@ -832,17 +849,24 @@ def js_size(v) -> int:
     )
 
 
-def check_tree(tree, names, what: str = "a tree") -> None:
-    """Invalid unless `tree` is a tree over `names` (and pi, e) within the node and depth caps."""
-    nodes = 0
+def check_tree(
+    tree,
+    names,
+    what: str = "a tree",
+    functions: dict = FUNCTIONS,
+    most: int | None = None,
+) -> None:
+    """Invalid unless `tree` is a tree over `names` (and pi, e) and `functions` within the
+    node (`most`, by default the live cap) and depth caps."""
+    nodes, most = 0, LIVE["nodes"] if most is None else most
 
     def walk(node, depth: int):
         nonlocal nodes
         nodes += 1
         if depth > LIVE["depth"]:
             raise Invalid(f"{what} is nested more than {LIVE['depth']} deep")
-        if nodes > LIVE["nodes"]:
-            raise Invalid(f"{what} has more than {LIVE['nodes']} nodes")
+        if nodes > most:
+            raise Invalid(f"{what} has more than {most} nodes")
         if isinstance(node, str):
             if node not in names and node not in CONSTANTS:
                 raise Invalid(f"{what} uses {node!r}, a name it may not use")
@@ -858,8 +882,8 @@ def check_tree(tree, names, what: str = "a tree") -> None:
             ok = len(args) == 2
         elif op == "neg":
             ok = len(args) == 1
-        elif op in FUNCTIONS:
-            ok = len(args) == FUNCTIONS[op]
+        elif op in functions:
+            ok = len(args) == functions[op]
         else:
             raise Invalid(f"{what} uses {op!r}, which is not an operator or function")
         if not ok:
@@ -916,7 +940,7 @@ def check_live(meta: dict) -> None:
     )
     if glyphs > LIVE["glyph_json"]:
         raise Invalid(f"the numbers' glyphs take more than {LIVE['glyph_json']} bytes")
-    slides, names = len(meta.get("slides", [])), []
+    slides, names, ranges = len(meta.get("slides", [])), [], {}
     for s in sliders:
         if not isinstance(s, dict):
             raise Invalid("a slider is not an object")
@@ -937,6 +961,7 @@ def check_live(meta: dict) -> None:
             raise Invalid(f"slider {name}'s min and max are not finite, min < max")
         if not (_number(value) and lo <= value <= hi):
             raise Invalid(f"slider {name}'s value is not within its min and max")
+        ranges[name] = (lo, hi)
         digits = s.get("digits")
         if not _integer(digits, 0, 6):
             raise Invalid(f"slider {name}'s digits are not 0 to 6")
@@ -998,7 +1023,7 @@ def check_live(meta: dict) -> None:
             check_design(e, kind, names, what)
             continue
         if kind == "fractal":
-            check_fractal(e, names, what)
+            check_fractal(e, names, what, ranges)
             continue
         if kind == "point":
             at = e.get("at")
@@ -1025,7 +1050,9 @@ def check_live(meta: dict) -> None:
         else:
             check_tree(e.get("y"), own, f"{what}'s y")
     if sum(live_work(e) for e in live) > LIVE["work"]:
-        raise Invalid(f"the live objects evaluate more than {LIVE['work']} tree nodes a move")
+        raise Invalid(
+            f"the live objects evaluate more than {LIVE['work']} tree nodes a move"
+        )
     check_outputs(live)
 
 
@@ -1038,7 +1065,7 @@ def live_work(e: dict) -> int:
     tree's nodes times how often its builder evaluates it; a style's trees once per
     element (a Riemann sum's rectangles, at most 1000, a field's arrows)."""
     kind, trees = e["kind"], lambda key: sum(map(_nodes, e[key]))
-    cells = lambda key: e[key][0] * e[key][1]  # noqa: E731
+    cells = lambda key: e[key][0] * e[key][1]
     elements, work = 1, 0
     if kind == "point":
         work = trees("at")
@@ -1064,14 +1091,16 @@ def live_work(e: dict) -> int:
     elif kind == "lsystem":
         # its trees once, then each letter of its longest string and each step it draws
         longest, steps = lsystem_growth(e["axiom"], e["rules"], int(e["max_depth"]))
-        work = _nodes(e["depth"]) + sum(_nodes(e[k]) for k in ("angle", "step", "heading"))
+        work = _nodes(e["depth"]) + sum(
+            _nodes(e[k]) for k in ("angle", "step", "heading")
+        )
         work += trees("start") + int(longest + steps)
     elif kind == "ifs":
         # its trees once, then each iteration of the chaos game as 4 nodes
         work = sum(sum(map(_nodes, m)) for m in e["maps"]) + trees("weights")
         work += LIVE["ifs_iteration"] * (e["skip"] + e["points"])
     elif kind == "fractal":
-        # its trees once a move (a field's f once per pixel, on the GPU)
+        # its trees once a move (a field's f and an iterate's trees once per pixel, on the GPU)
         work = sum(map(_nodes, fractal_trees(e)))
     style = e.get("style", {})
     for key in ("fill", "stroke"):
@@ -1202,8 +1231,11 @@ def check_design(e: dict, kind: str, names: list, what: str) -> None:
             raise Invalid(f"{what}'s seed is not a whole number 0 to 2^32 - 1")
         return
     axiom, rules, cap = e.get("axiom"), e.get("rules"), LIVE["symbols"]
-    word = lambda v, lo: (  # noqa: E731
-        isinstance(v, str) and lo <= len(v) <= cap and LETTERS.fullmatch(v) and _balanced(v)
+    word = lambda v, lo: (
+        isinstance(v, str)
+        and lo <= len(v) <= cap
+        and LETTERS.fullmatch(v)
+        and _balanced(v)
     )
     if not word(axiom, 1):
         raise Invalid(
@@ -1236,17 +1268,24 @@ def check_design(e: dict, kind: str, names: list, what: str) -> None:
 
 
 def _color(v) -> bool:
-    return isinstance(v, list) and len(v) == 3 and all(_number(x) and 0 <= x <= 1 for x in v)
+    return (
+        isinstance(v, list)
+        and len(v) == 3
+        and all(_number(x) and 0 <= x <= 1 for x in v)
+    )
 
 
-def check_fractal(e: dict, names: list, what: str) -> None:
-    """Invalid unless a fractal keeps addendum 4's rules."""
+def check_fractal(e: dict, names: list, what: str, ranges: dict) -> None:
+    """Invalid unless a fractal keeps addendum 4's rules (an iterate addendum 5's); `ranges`
+    holds each slider's (min, max)."""
     kernel, box, colors = e.get("kernel"), e.get("box"), e.get("colors")
     if kernel not in KERNELS:
         raise Invalid(f"{what}'s kernel is not one of {', '.join(KERNELS)}")
     if "style" in e:
         raise Invalid(f"{what} has a style (a fractal's colours are its own)")
-    if not (isinstance(box, list) and len(box) == 4 and _range(box[:2]) and _range(box[2:])):
+    if not (
+        isinstance(box, list) and len(box) == 4 and _range(box[:2]) and _range(box[2:])
+    ):
         raise Invalid(f"{what}'s box is not [x0, x1, y0, y1], x0 < x1, y0 < y1")
     if any(abs(x) > 100 for x in box):
         raise Invalid(f"{what}'s box is past 100 scene units")
@@ -1254,7 +1293,9 @@ def check_fractal(e: dict, names: list, what: str) -> None:
     if not (isinstance(colors, list) and 2 <= len(colors) <= LIVE["colors"]):
         raise Invalid(f"{what}'s colors are not 2 to {LIVE['colors']}")
     if not all(map(_color, [*colors, e.get("inside")])):
-        raise Invalid(f"{what} has a colour (or its inside) that is not [r, g, b] in 0-1")
+        raise Invalid(
+            f"{what} has a colour (or its inside) that is not [r, g, b] in 0-1"
+        )
     if kernel == "field":
         if not _range(e.get("range")):
             raise Invalid(f"{what}'s range is not [lo, hi], lo < hi")
@@ -1262,6 +1303,9 @@ def check_fractal(e: dict, names: list, what: str) -> None:
         return
     if not _integer(e.get("iterations"), 1, LIVE["iterations"]):
         raise Invalid(f"{what}'s iterations are not 1 to {LIVE['iterations']}")
+    if kernel == "iterate":
+        check_iterate(e, names, what, ranges)
+        return
     if kernel == "newton":
         cs, cap = e.get("coefficients"), LIVE["coefficients"]
         if not (isinstance(cs, list) and 3 <= len(cs) <= cap):
@@ -1281,9 +1325,100 @@ def check_fractal(e: dict, names: list, what: str) -> None:
         _trees(e, "c", 2, names, what)
 
 
+def _whole(v, lo: int, hi: int, ranges: dict) -> bool:
+    """A whole number in [lo, hi], or a slider whose range lies in it (read rounded)."""
+    if isinstance(v, str):
+        return v in ranges and lo <= ranges[v][0] and ranges[v][1] <= hi
+    return _integer(v, lo, hi)
+
+
+def step_cost(tree, ranges: dict) -> float:
+    """A checked complex tree's GPU cost per evaluation, as Capy counts it (about complex
+    adds): `^` squares and multiplies by its largest exponent's bits."""
+    if not isinstance(tree, list):
+        return 0
+    op, args = tree[0], tree[1:]
+    if op == "^":
+        e = round(ranges[args[1]][1]) if isinstance(args[1], str) else int(args[1])
+        steps = e.bit_length() + e.bit_count() - 1 if e else 0
+        return step_cost(args[0], ranges) + COMPLEX_COST["*"] * steps
+    times = len(args) - 1 if op in ("+", "*") else 1
+    return sum(step_cost(a, ranges) for a in args) + COMPLEX_COST.get(op, 1) * times
+
+
+def _powers(tree, ranges: dict, what: str) -> None:
+    """Invalid unless each `^` in a checked complex tree is to a whole exponent."""
+    if not isinstance(tree, list):
+        return
+    if tree[0] == "^" and not _whole(tree[2], 0, LIVE["exponent"], ranges):
+        raise Invalid(
+            f"{what} has a power not to a whole number or a slider within 0-{LIVE['exponent']}"
+        )
+    for a in tree[1:]:
+        _powers(a, ranges, what)
+
+
+def check_iterate(e: dict, names: list, what: str, ranges: dict) -> None:
+    """Invalid unless an iterate fractal keeps addendum 5's rules."""
+    own = [*COMPLEX_NAMES, *COMPLEX_FUNCTIONS]
+    if shadowed := [n for n in names if n in own]:
+        raise Invalid(f"{what} has a slider named {shadowed[0]}, its own variable")
+    plane = ["p", "i", *names]
+    for key, allowed in (
+        ("z0", plane),
+        ("c", plane),
+        ("step", ["z", "c", "w", *plane]),
+    ):
+        check_tree(
+            e.get(key),
+            allowed,
+            f"{what}'s {key}",
+            COMPLEX_FUNCTIONS,
+            LIVE["complex_nodes"],
+        )
+        _powers(e[key], ranges, f"{what}'s {key}")
+    cycle = e.get("cycle")
+    if not (_number(cycle) and 0 < cycle <= LIVE["iterations"]):
+        raise Invalid(f"{what}'s cycle is not above 0 and at most {LIVE['iterations']}")
+    stop = e.get("stop")
+    if not isinstance(stop, dict):
+        raise Invalid(f"{what} has no stop")
+    if "escape" in stop:
+        r = stop["escape"]
+        if len(stop) != 1 or not (_number(r) and 2 <= r <= LIVE["escape"]):
+            raise Invalid(
+                f"{what}'s stop is not an escape radius of 2 to {LIVE['escape']:g}"
+            )
+        if "degree" in e and not _whole(e["degree"], 2, LIVE["exponent"], ranges):
+            raise Invalid(
+                f"{what}'s degree is not a whole number or a slider within 2-{LIVE['exponent']}"
+            )
+    else:
+        lo, hi = LIVE["converge"]
+        eps = stop.get("converge")
+        if (
+            len(stop) != 2
+            or stop.get("color") not in ("angle", "count")
+            or not (_number(eps) and lo <= eps <= hi)
+        ):
+            raise Invalid(
+                f"{what}'s stop is not escape, nor converge ({lo:g} to {hi:g}) with color "
+                "angle or count"
+            )
+        if "degree" in e:
+            raise Invalid(f"{what} has a degree but converges")
+    work = e["iterations"] * (step_cost(e["step"], ranges) + LIVE["loop_cost"])
+    if work > LIVE["gpu_work"]:
+        raise Invalid(
+            f"{what}'s step and iterations are past {LIVE['gpu_work']} GPU units a pixel"
+        )
+
+
 def fractal_trees(e: dict) -> list:
     """A fractal's trees: its window and its kernel's own."""
     own = {"julia": e.get("c", []), "field": [e.get("f")]}.get(e["kernel"], [])
+    if e["kernel"] == "iterate":
+        own = [e["z0"], e["c"], e["step"], *([e["degree"]] if "degree" in e else [])]
     if e["kernel"] == "newton":
         own = [t for c in e["coefficients"] for t in c]
     return [*e["window"], *own]

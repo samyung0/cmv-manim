@@ -82,9 +82,10 @@ LONGEST = 4096  # characters in an expression
 NESTING = 64  # parentheses, unary signs and powers within one another, while parsing
 
 
-def parse(text: str, names: Sequence[str]):
-    """The tree of expression `text`, which may use `names` (and pi, e); ValueError if it isn't
-    one, or is past the caps."""
+def parse(text: str, names: Sequence[str], functions: dict = cmv.FUNCTIONS, most=None):
+    """The tree of expression `text`, which may use `names` (and pi, e) and call `functions`
+    (an iterate fractal's complex ones, at most `most` nodes); ValueError if it isn't one, or
+    is past the caps."""
     if not isinstance(text, str):
         if isinstance(text, (int, float)) and not isinstance(text, bool):
             text = repr(float(text)) if isinstance(text, float) else str(text)
@@ -154,16 +155,16 @@ def parse(text: str, names: Sequence[str]):
                 raise ValueError(f"{text!r}: {value} is not a finite number")
             return n
         if kind == "name":
-            if value in cmv.FUNCTIONS:
+            if value in functions:
                 expect("(")
                 args = [expression(0)]
                 while peek() == ("op", ","):
                     take()
                     args.append(expression(0))
                 expect(")")
-                if len(args) != cmv.FUNCTIONS[value]:
+                if len(args) != functions[value]:
                     raise ValueError(
-                        f"{text!r}: {value} takes {cmv.FUNCTIONS[value]} argument(s), not {len(args)}"
+                        f"{text!r}: {value} takes {functions[value]} argument(s), not {len(args)}"
                     )
                 return [value, *args]
             if peek() == ("op", "("):
@@ -193,7 +194,7 @@ def parse(text: str, names: Sequence[str]):
     if peek()[0] != "end":
         raise ValueError(f"{text!r}: unexpected {peek()[1]!r}")
     try:
-        cmv.check_tree(tree, names, repr(text))
+        cmv.check_tree(tree, names, repr(text), functions, most)
     except cmv.Invalid as e:
         raise ValueError(str(e)) from None
     return tree
@@ -437,7 +438,9 @@ def live(
         from manimgx import PMobject
 
         fill = np.asarray(members[0].paint.fill)
-        if not isinstance(members[0], PMobject) or (len(fill) and np.ptp(fill, 0).max() > 0):
+        if not isinstance(members[0], PMobject) or (
+            len(fill) and np.ptp(fill, 0).max() > 0
+        ):
             raise ValueError(f"{name}: a live ifs is one PMobject of one colour")
     if len(LIVES) >= cmv.LIVE["live"]:
         raise ValueError(f"a film has at most {cmv.LIVE['live']} live objects")
@@ -451,6 +454,8 @@ def live(
     mapped = {} if kind in cmv.UNMAPPED else {"map": None}
     entry = {"object": oid, "part": 0, "kind": kind, **mapped, **entry}
     own = (*cmv.VARIABLES[kind], *cmv.ELEMENTS.get(kind, ()), "r", *cmv.CONSTANTS)
+    if entry.get("kernel") == "iterate":
+        own += cmv.COMPLEX_NAMES
     own += tuple(entry.get("from", {}))
     uses = {s for s in names_in(entry) if s not in own}
     for ref in entry.get(
@@ -526,7 +531,10 @@ def declare(kind, expr, extra: dict, mobject) -> dict:
     if kind in cmv.DESIGNS:
         return designs.declare(kind, expr, sliders, parse)
     if kind == "fractal":
-        return designs.declare_fractal(expr, sliders, parse)
+        ranges = {
+            s["entry"]["name"]: (s["entry"]["min"], s["entry"]["max"]) for s in SLIDERS
+        }
+        return designs.declare_fractal(expr, sliders, parse, ranges)
     if kind == "style":
         return {}
     if kind == "number":
@@ -687,6 +695,8 @@ def paint(mob, entry: dict, name: str) -> None:
 
 def names_in(entry: dict) -> set[str]:
     """The names an entry's trees use."""
+    if entry.get("kind") == "fractal":
+        return _names(cmv.fractal_trees(entry))
     trees = [*entry.get("at", []), *entry.get("xy", []), *entry.get("uv", [])]
     trees += [*entry.get("xyz", [])]
     trees += [entry[k] for k in ("y", "n", "f", "length", "z", "value") if k in entry]
@@ -697,6 +707,12 @@ def names_in(entry: dict) -> set[str]:
         trees += (
             [v["t"]] if isinstance(v, dict) else v if key in ("fill", "stroke") else [v]
         )
+
+    return _names(trees)
+
+
+def _names(trees: list) -> set[str]:
+    """The names `trees` use."""
 
     def walk(node) -> set[str]:
         if isinstance(node, str):
@@ -762,7 +778,9 @@ def settle(update, records: dict[int, int], at: float) -> None:
                 point = num.get_critical_point([*entry["edge"], 0])
                 entry["anchor"] = [number(round(float(v), 6)) for v in point[:2]]
             if entry["kind"] == "fractal":
-                entry["box"] = [number(round(v, 6)) for v in designs.image_box(obj["mob"])]
+                entry["box"] = [
+                    number(round(v, 6)) for v in designs.image_box(obj["mob"])
+                ]
         elif obj["axes"] is None:  # a field, streamlines or a surface in scene units
             from manimgx import config
 
@@ -1327,7 +1345,9 @@ def design_off(obj, env) -> float:
     tol = obj["tolerance"]
     mine = designs.cloud_at(e, env, evaluate)
     theirs = np.asarray(mob.points, float)[:, :2]
-    worst = min(designs.near_share(mine, theirs, tol), designs.near_share(theirs, mine, tol))
+    worst = min(
+        designs.near_share(mine, theirs, tol), designs.near_share(theirs, mine, tol)
+    )
     return 0.0 if worst >= designs.CLOUD_SHARE else np.inf
 
 

@@ -135,7 +135,7 @@ def chaos(
     return out
 
 
-def LSystem(  # noqa: N802 (a mobject maker, named as one)
+def LSystem(
     axiom: str,
     rules: dict,
     angle: float,
@@ -153,16 +153,22 @@ def LSystem(  # noqa: N802 (a mobject maker, named as one)
     lines = turtle(expand(axiom, rules, int(depth)), angle, step, start, heading)
     cubics = []
     for p in lines:
-        q = np.array([axes.c2p(x, y) for x, y in p]) if axes else np.c_[p, np.zeros(len(p))]
+        q = (
+            np.array([axes.c2p(x, y) for x, y in p])
+            if axes
+            else np.c_[p, np.zeros(len(p))]
+        )
         a, b = q[:-1], q[1:]
-        cubics.append(np.stack([a, a + (b - a) / 3, a + 2 * (b - a) / 3, b], 1).reshape(-1, 3))
+        cubics.append(
+            np.stack([a, a + (b - a) / 3, a + 2 * (b - a) / 3, b], 1).reshape(-1, 3)
+        )
     vm = VMobject(**kwargs)
     if cubics:
         vm.set_points(np.concatenate(cubics))
     return vm
 
 
-def IFS(  # noqa: N802
+def IFS(
     maps: Sequence[Sequence[float]],
     weights: Sequence[float],
     points: int = 20000,
@@ -219,7 +225,16 @@ def declare(kind: str, spec, sliders: list[str], parse) -> dict:
             if not cmv._integer(entry[key], lo, hi):
                 raise ValueError(f"an ifs's {key}= is a whole number, {lo} to {hi}")
         return entry
-    known = {"axiom", "rules", "angle", "depth", "max_depth", "step", "start", "heading"}
+    known = {
+        "axiom",
+        "rules",
+        "angle",
+        "depth",
+        "max_depth",
+        "step",
+        "start",
+        "heading",
+    }
     if wrong := sorted(set(spec) - known):
         raise ValueError(f"an lsystem doesn't take {', '.join(wrong)}")
     for key in ("axiom", "rules", "angle", "depth", "step"):
@@ -227,7 +242,9 @@ def declare(kind: str, spec, sliders: list[str], parse) -> dict:
             raise ValueError(f"an lsystem needs its {key}")
     own = ["d", *sliders]
     start = spec.get("start", ("0", "0"))
-    if not (isinstance(start, Sequence) and not isinstance(start, str) and len(start) == 2):
+    if not (
+        isinstance(start, Sequence) and not isinstance(start, str) and len(start) == 2
+    ):
         raise ValueError("an lsystem's start is two expressions (x, y)")
     entry = {
         "axiom": spec["axiom"],
@@ -270,7 +287,9 @@ def lines_at(e: dict, env: dict, evaluate) -> list[np.ndarray] | None:
         return None
     d = min(max(math.floor(d), 0), int(e["max_depth"]))
     own = dict(env, d=d)
-    angle, step, heading = (float(evaluate(e[k], own)) for k in ("angle", "step", "heading"))
+    angle, step, heading = (
+        float(evaluate(e[k], own)) for k in ("angle", "step", "heading")
+    )
     start = [float(evaluate(t, own)) for t in e["start"]]
     if not all(map(math.isfinite, (angle, step, heading, *start))):
         return []
@@ -318,7 +337,7 @@ def near_share(points: np.ndarray, cloud: np.ndarray, tol: float) -> float:
     return near / len(points)
 
 
-# ── fractals (addendum 4) ───────────────────────────────────────────────────────────────────
+# ── fractals (addendums 4 and 5) ────────────────────────────────────────────────────────────
 PIXEL_SHARE = 0.99  # of a fractal's pixels within PIXEL_OFF of the kernel's
 PIXEL_OFF = 2  # of 255, each channel
 
@@ -346,10 +365,16 @@ def picture(
     c: Sequence[float] = (0, 0),
     coefficients: Sequence[Sequence[float]] = (),
     f=None,
-    range: Sequence[float] = (0, 1),  # noqa: A002
+    range: Sequence[float] = (0, 1),
+    z0=None,
+    step=None,
+    stop: dict | None = None,
+    degree: int | None = None,
 ) -> np.ndarray:
     """The kernel's picture, (h, w, 3) uint8, as Capy draws it (in float64): `f` is a
-    field's function of x and y arrays."""
+    field's function of x and y arrays; an iterate's `z0` and `c` are functions of p (the
+    pixels' points, complex) or numbers, its `step` a function of z, c, w and p (each the
+    pixels still iterating)."""
     w, h = int(pixels[0]), int(pixels[1])
     re0, re1, im0, im1 = map(float, window)
     x = re0 + (np.arange(w) + 0.5) * (re1 - re0) / w
@@ -359,7 +384,9 @@ def picture(
     out = np.empty((h, w, 3))
     out[:] = inside
     with np.errstate(all="ignore"):
-        if kernel == "field":
+        if kernel == "iterate":
+            _iterate(out, p, z0, c, step, stop, degree, iterations, cycle, colors)
+        elif kernel == "field":
             v = np.broadcast_to(np.asarray(f(p.real, p.imag), float), p.shape)
             ok = np.isfinite(v)
             lo, hi = range
@@ -394,7 +421,9 @@ def picture(
                 r2 = z.real**2 + z.imag**2
                 out_now = left & (r2 > 256)
                 nu[out_now] = (
-                    n + 1 - np.log(0.5 * np.log(r2[out_now]) / np.log(16)) / np.log(power)
+                    n
+                    + 1
+                    - np.log(0.5 * np.log(r2[out_now]) / np.log(16)) / np.log(power)
                 )
                 left &= ~out_now
                 if not left.any():
@@ -406,8 +435,116 @@ def picture(
     return np.round(np.clip(out, 0, 1) * 255).astype(np.uint8)
 
 
+def _iterate(out, p, z0, c, step, stop, degree, iterations, cycle, colors) -> None:
+    """An iterate kernel's colours into `out`, as Capy's shader: z = z0(p), c = c(p), w = 0,
+    then w <- z and z <- step until z escapes (tested first; a z that isn't finite counts as
+    escaped, coloured by its count) or converges (a z that isn't finite stays inside)."""
+    at = lambda v: np.broadcast_to(
+        np.asarray(v(p) if callable(v) else v, complex), p.shape
+    )
+    z, cc = at(z0).copy(), at(c).copy()
+    w = np.zeros(p.shape, complex)
+    left, done = np.ones(p.shape, bool), np.zeros(p.shape, bool)
+    t = np.zeros(p.shape)
+    escape = "escape" in stop
+    if escape:
+        r2_out = float(stop["escape"]) ** 2
+        log_r = math.log(stop["escape"])
+    for n in builtins.range(iterations):
+        if escape:
+            r2 = z.real**2 + z.imag**2
+            bad = left & ~np.isfinite(r2)
+            hit = left & np.isfinite(r2) & (r2 > r2_out)
+            t[bad] = n
+            t[hit] = (
+                n
+                if degree is None
+                else (n + 1 - np.log(0.5 * np.log(r2[hit]) / log_r) / math.log(degree))
+            )
+            left &= ~(bad | hit)
+            done |= bad | hit
+        if not left.any():
+            break
+        nxt = np.asarray(step(z[left], cc[left], w[left], p[left]), complex)
+        if not escape:
+            s = nxt - z[left]
+        w[left], z[left] = z[left], nxt
+        if not escape:
+            d = s.real**2 + s.imag**2
+            zz = nxt.real**2 + nxt.imag**2
+            stuck = ~np.isfinite(d) | ~np.isfinite(zz)
+            hit = ~stuck & (d < stop["converge"])
+            idx = np.flatnonzero(left)
+            t.flat[idx[hit]] = (
+                np.angle(nxt[hit]) / (2 * np.pi)
+                if stop["color"] == "angle"
+                else n / cycle
+            )
+            done.flat[idx[hit]] = True
+            left.flat[idx[stuck | hit]] = False
+    if escape:
+        t = t / cycle
+    out[done] = _mix(colors, (t[done] - np.floor(t[done])) * len(colors), True)
 
-def Fractal(  # noqa: N802
+
+def cpow(a, n: int):
+    """a^n for a whole n by squaring and multiplying, as Capy's shader does."""
+    r, b = np.ones_like(a), a
+    while True:
+        if n & 1:
+            r = r * b
+        n >>= 1
+        if not n:
+            return r
+        b = b * b
+
+
+def complex_value(tree, env: dict):
+    """A checked complex tree's value (arrays broadcast): its names' values in `env` (z, c,
+    w, p complex; the sliders real), i, pi and e."""
+    if isinstance(tree, str):
+        return {"i": 1j, "pi": math.pi, "e": math.e}.get(tree, env.get(tree))
+    if not isinstance(tree, list):
+        return complex(tree)
+    op, args = tree[0], tree[1:]
+    if op == "^":
+        n = args[1]
+        return cpow(
+            complex_value(args[0], env), round(env[n]) if isinstance(n, str) else int(n)
+        )
+    v = [complex_value(a, env) for a in args]
+    match op:
+        case "+":
+            return sum(v[1:], v[0])
+        case "*":
+            out = v[0]
+            for a in v[1:]:
+                out = out * a
+            return out
+        case "-":
+            return v[0] - v[1]
+        case "/":
+            return v[0] / v[1]
+        case "neg":
+            return -v[0]
+        case "re":
+            return np.real(v[0]) + 0j
+        case "im":
+            return np.imag(v[0]) + 0j
+        case "conj":
+            return np.conj(v[0])
+        case "abs":
+            return np.abs(v[0]) + 0j
+    return {
+        "exp": np.exp,
+        "sin": np.sin,
+        "cos": np.cos,
+        "sinh": np.sinh,
+        "cosh": np.cosh,
+    }[op](v[0])
+
+
+def Fractal(
     kernel: str,
     window: Sequence[float],
     box: Sequence[float],
@@ -419,14 +556,17 @@ def Fractal(  # noqa: N802
     from manimgx import ImageMobject
 
     x0, x1, y0, y1 = map(float, box)
-    img = ImageMobject(picture(kernel, window, pixels, **kernel_args), scale_to_resolution=0)
+    img = ImageMobject(
+        picture(kernel, window, pixels, **kernel_args), scale_to_resolution=0
+    )
     img.stretch_to_fit_width(x1 - x0).stretch_to_fit_height(y1 - y0)
     return img.move_to(np.array([(x0 + x1) / 2, (y0 + y1) / 2, 0]))
 
 
-def declare_fractal(spec, sliders: list[str], parse) -> dict:
-    """A fractal's own header fields from its spec (expressions and numbers); its box is the
-    scene image's, taken where its section ends."""
+def declare_fractal(spec, sliders: list[str], parse, ranges: dict) -> dict:
+    """A fractal's own header fields from its spec (expressions and numbers; an iterate's z0,
+    c and step complex expressions, its degree a number or a slider's name); its box is the
+    scene image's, taken where its section ends. `ranges` holds each slider's (min, max)."""
     if not isinstance(spec, dict):
         raise ValueError("fractal= is a dict")
     kernel = spec.get("kernel")
@@ -435,12 +575,14 @@ def declare_fractal(spec, sliders: list[str], parse) -> dict:
         "julia": {"iterations", "power", "cycle", "c"},
         "newton": {"iterations", "coefficients"},
         "field": {"f", "range"},
+        "iterate": {"iterations", "cycle", "z0", "c", "step", "stop", "degree"},
     }.get(kernel)
     if own is None:
         raise ValueError(f"a fractal's kernel is one of {', '.join(cmv.KERNELS)}")
     if wrong := sorted(set(spec) - own - {"kernel", "window", "colors", "inside"}):
         raise ValueError(f"a {kernel} fractal doesn't take {', '.join(wrong)}")
-    for key in ("window", "colors", "inside", *({"c", "coefficients", "f", "range"} & own)):
+    needs = {"c", "coefficients", "f", "range", "z0", "step", "stop"} & own
+    for key in ("window", "colors", "inside", *sorted(needs)):
         if key not in spec:
             raise ValueError(f"a {kernel} fractal needs its {key}")
     entry = {
@@ -452,17 +594,32 @@ def declare_fractal(spec, sliders: list[str], parse) -> dict:
         entry["iterations"] = spec.get("iterations", 300)
     if "power" in own:
         entry["power"], entry["cycle"] = spec.get("power", 2), spec.get("cycle", 32)
+    if kernel == "iterate":
+        plane = ["p", "i", *sliders]
+        complex_ = lambda v, names: parse(
+            v, names, cmv.COMPLEX_FUNCTIONS, cmv.LIVE["complex_nodes"]
+        )
+        entry["z0"], entry["c"] = (
+            complex_(spec["z0"], plane),
+            complex_(spec["c"], plane),
+        )
+        entry["step"] = complex_(spec["step"], ["z", "c", "w", *plane])
+        entry["stop"], entry["cycle"] = dict(spec["stop"]), spec.get("cycle", 32)
+        if "degree" in spec:
+            entry["degree"] = spec["degree"]
     if kernel == "julia":
         entry["c"] = [parse(v, sliders) for v in spec["c"]]
     if kernel == "newton":
-        entry["coefficients"] = [[parse(v, sliders) for v in c] for c in spec["coefficients"]]
+        entry["coefficients"] = [
+            [parse(v, sliders) for v in c] for c in spec["coefficients"]
+        ]
     if kernel == "field":
         entry["f"] = parse(spec["f"], ["x", "y", *sliders])
         entry["range"] = [float(v) for v in spec["range"]]
     entry["colors"] = [[float(v) for v in c] for c in spec["colors"]]
     entry["inside"] = [float(v) for v in spec["inside"]]
     try:
-        cmv.check_fractal({**entry, "box": [-1, 1, -1, 1]}, sliders, "it")
+        cmv.check_fractal({**entry, "box": [-1, 1, -1, 1]}, sliders, "it", ranges)
     except cmv.Invalid as e:
         raise ValueError(str(e).removeprefix("it ").removeprefix("it's ")) from None
     return entry
@@ -471,13 +628,20 @@ def declare_fractal(spec, sliders: list[str], parse) -> dict:
 def image_box(mob) -> list[float]:
     """An ImageMobject's box [x0, x1, y0, y1] in scene units."""
     p = np.asarray(mob.points, float)
-    return [float(p[:, 0].min()), float(p[:, 0].max()), float(p[:, 1].min()), float(p[:, 1].max())]
+    return [
+        float(p[:, 0].min()),
+        float(p[:, 0].max()),
+        float(p[:, 1].min()),
+        float(p[:, 1].max()),
+    ]
 
 
-def picture_at(e: dict, env: dict, evaluate, pixels: Sequence[int]) -> np.ndarray | None:
+def picture_at(
+    e: dict, env: dict, evaluate, pixels: Sequence[int]
+) -> np.ndarray | None:
     """A fractal's picture at these slider values, at `pixels`; None where its window or
     kernel numbers have no value (Capy keeps what it drew)."""
-    num = lambda t: float(evaluate(t, env))  # noqa: E731
+    num = lambda t: float(evaluate(t, env))
     window = [num(t) for t in e["window"]]
     args = {"colors": e["colors"], "inside": e["inside"]}
     for key in ("iterations", "power", "cycle", "range"):
@@ -492,4 +656,13 @@ def picture_at(e: dict, env: dict, evaluate, pixels: Sequence[int]) -> np.ndarra
     if not all(map(math.isfinite, [*window, *args.get("c", ()),
                                    *(v for c in args.get("coefficients", ()) for v in c)])):  # fmt: skip
         return None
+    if e["kernel"] == "iterate":
+        args["z0"] = lambda p: complex_value(e["z0"], dict(env, p=p))
+        args["c"] = lambda p: complex_value(e["c"], dict(env, p=p))
+        args["step"] = lambda z, c, w, p: complex_value(
+            e["step"], dict(env, z=z, c=c, w=w, p=p)
+        )
+        args["stop"] = e["stop"]
+        d = e.get("degree")
+        args["degree"] = round(env[d]) if isinstance(d, str) else d
     return picture(e["kernel"], window, pixels, **args)

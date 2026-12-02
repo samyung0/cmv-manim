@@ -541,7 +541,11 @@ def test_the_chaos_game_draws_mulberry32s_points():
 
     # JavaScript's mulberry32 from seed 1 (Capy's)
     r = mulberry32(1)
-    assert [r(), r(), r()] == [0.6270739405881613, 0.002735721180215478, 0.5274470399599522]
+    assert [r(), r(), r()] == [
+        0.6270739405881613,
+        0.002735721180215478,
+        0.5274470399599522,
+    ]
     # two maps halving toward 0 and 1, picked by weight 1:3: the first u = 0.627 picks the second
     p = chaos([[0.5, 0, 0, 0.5, 0, 0], [0.5, 0, 0, 0.5, 0.5, 0]], [1, 3], 2, 0, 1)
     assert p.tolist() == [[0.5, 0.0], [0.25, 0.0]]
@@ -657,6 +661,102 @@ def test_a_fractal_exports_with_its_images_box(tmp_path):
 
 
 def test_a_fractal_that_disagrees_with_its_scene_fails_the_export(tmp_path):
-    run = export(tmp_path, FRACTAL.replace('"c": ("a", "0.156")', '"c": ("a+0.1", "0.156")'))
+    run = export(
+        tmp_path, FRACTAL.replace('"c": ("a", "0.156")', '"c": ("a+0.1", "0.156")')
+    )
+    assert run.returncode != 0
+    assert "live fractal" in run.stderr, run.stderr[-2000:]
+
+
+def test_a_fractal_is_checked_across_the_sliders_its_kernel_reads(tmp_path):
+    # the scene's c stays at the slider's first value; the entry's follows it
+    run = export(
+        tmp_path, FRACTAL.replace("c=(a.get_value(), 0.156)", "c=(-0.8, 0.156)")
+    )
+    assert run.returncode != 0
+    assert "live fractal" in run.stderr, run.stderr[-2000:]
+
+
+def test_an_iterate_picture_escapes_first_counts_overflow_as_escaped_and_converges():
+    from cmv_manimgx.designs import picture
+
+    black, white = [0, 0, 0], [1, 1, 1]
+    ship = lambda z, c, w, p: (abs(z.real) + 1j * abs(z.imag)) ** 2 + c
+    # Burning Ship's middle never escapes
+    m = picture("iterate", [-0.1, 0.1, -0.1, 0.1], (1, 1), colors=[black, white],
+                inside=[0, 0, 1], iterations=50, z0=0, c=lambda p: p, step=ship,
+                stop={"escape": 16})  # fmt: skip
+    assert m.tolist() == [[[0, 0, 255]]]
+    # z overflows at step 1, before it is ever past the radius: escaped by its count,
+    # 1 / cycle 4 a quarter of the way round two colours
+    o = picture("iterate", [0, 1, 0, 1], (1, 1), colors=[black, white], inside=[0, 0, 1],
+                iterations=10, cycle=4, z0=1, c=0, step=lambda z, c, w, p: z * 1e300 + 1,
+                stop={"escape": 16})  # fmt: skip
+    assert o.tolist() == [[[128, 128, 128]]]
+    # Nova from z0 = 1 with c = 0 is at its root at once: converged at count 0
+    nova = lambda z, c, w, p: z - (z**3 - 1) / (3 * z**2) + c
+    n = picture("iterate", [0, 1, 0, 1], (1, 1), colors=[white, black], inside=black,
+                iterations=40, z0=1, c=0, step=nova,
+                stop={"converge": 1e-6, "color": "count"})  # fmt: skip
+    assert n.tolist() == [[[255, 255, 255]]]
+
+
+def test_a_complex_tree_evaluates_as_its_numpy_formula():
+    from cmv_manimgx.designs import complex_value
+
+    z = np.array([0.3 - 0.7j, -1.1 + 0.2j])
+    tree = parse(
+        "conj(z)^3 / (exp(z) - i) + sin(re(z)) * cosh(im(z)) - abs(z) + sinh(-z) * cos(w)^k",
+        ["z", "w", "k", "i"], cmv.COMPLEX_FUNCTIONS, cmv.LIVE["complex_nodes"])  # fmt: skip
+    got = complex_value(tree, {"z": z, "w": 2 * z, "k": 1.6})
+    want = (np.conj(z) ** 3 / (np.exp(z) - 1j) + np.sin(z.real) * np.cosh(z.imag) - np.abs(z)
+            + np.sinh(-z) * np.cos(2 * z) ** 2)  # fmt: skip
+    assert np.allclose(got, want)
+
+
+def test_an_iterate_fractal_refuses_a_branch_cut_at_declaring():
+    slider(m.ValueTracker(2), 2, 4, label="n")
+    with pytest.raises(ValueError, match="ln"):
+        live(m.ImageMobject(np.zeros((2, 2, 3), np.uint8)), fractal={
+            "kernel": "iterate", "window": ("-2", "1", "-1", "1"), "z0": "0", "c": "p",
+            "step": "ln(z)^n + c", "stop": {"escape": 16}, "colors": [[0, 0, 0], [1, 1, 1]],
+            "inside": [0, 0, 0]})  # fmt: skip
+
+
+SHIP = """
+from manimgx import *
+from cmv_manimgx import live, slider
+from cmv_manimgx.designs import Fractal
+
+COLORS = [[0.05, 0.05, 0.2], [0.2, 0.5, 0.9], [1, 0.9, 0.5]]
+
+
+class Live(Scene):
+    def construct(self):
+        n = ValueTracker(2)
+        slider(n, 2, 4, label="n", digits=0)
+        image = always_redraw(lambda: Fractal("iterate", (-2.5, 1.5, -1.3, 0.6), (-3.2, 3.2, -1.8, 1.8),
+            pixels=(96, 54), z0=0, c=lambda p: p, iterations=80, stop={"escape": 16},
+            degree=round(n.get_value()), colors=COLORS, inside=[0, 0, 0],
+            step=lambda z, c, w, p, n=round(n.get_value()): (abs(z.real) + 1j*abs(z.imag))**n + c))
+        live(image, fractal={"kernel": "iterate", "window": ("-2.5", "1.5", "-1.3", "0.6"),
+             "z0": "0", "c": "p", "step": "(abs(re(z)) + i*abs(im(z)))^n + c",
+             "stop": {"escape": 16}, "degree": "n", "iterations": 80, "colors": COLORS,
+             "inside": [0, 0, 0]})
+        self.add(image)
+        self.wait(0.2)
+"""
+
+
+def test_an_iterate_fractal_exports_its_complex_trees(tmp_path):
+    run = export(tmp_path, SHIP)
+    assert run.returncode == 0, run.stderr
+    (ship,) = cmv.validate((tmp_path / "film.cmv").read_bytes())["live"]
+    assert ship["kernel"] == "iterate" and ship["degree"] == "n" and ship["z0"] == 0
+    assert ship["step"] == ["+", ["^", ["+", ["abs", ["re", "z"]], ["*", "i", ["abs", ["im", "z"]]]], "n"], "c"]  # fmt: skip
+
+
+def test_an_iterate_fractal_that_disagrees_with_its_scene_fails_the_export(tmp_path):
+    run = export(tmp_path, SHIP.replace('^n + c"', '^n + c + 0.1"'))
     assert run.returncode != 0
     assert "live fractal" in run.stderr, run.stderr[-2000:]
