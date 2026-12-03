@@ -34,6 +34,14 @@ scene's updaters run), as stops the page shows while the viewer drags; `handle` 
 viewer grabs it, per stop: a point (the same for all), a mobject (its centre) or a function of
 no arguments returning a point. The stops are taken at the end of the section in which
 `interactive` is called.
+
+A 3D view the viewer is meant to turn:
+
+    interactive_view()
+
+A drawn film's 3D view can always be orbited and zoomed, but `--form auto` keeps the smaller
+form, and a video can't be turned. The mark keeps the film drawn, as an interactive object does;
+it is opt-in, and an unmarked film's form stays the smaller.
 """
 
 from collections.abc import Callable, Sequence
@@ -45,6 +53,8 @@ from manimgx import DL, UR, Mobject
 OBJECTS: list[dict] = []
 # the values objects whose stops are not rendered yet: their object, tracker and handle
 STOPS: list[dict] = []
+# whether the scene marked its view as one to turn (interactive_view)
+VIEW = {"marked": False}
 TAG = "_cmv_object"  # on each member of a tagged family: its object's id
 ALONG = 64  # segments a curve to move along is sampled in
 
@@ -77,6 +87,11 @@ def add(entry: dict) -> int:
     entry["id"] = len(OBJECTS) + 1
     OBJECTS.append(entry)
     return entry["id"]
+
+
+def interactive_view() -> None:
+    """Mark the scene's view as one its viewer may turn: the film is exported drawn."""
+    VIEW["marked"] = True
 
 
 def interactive(

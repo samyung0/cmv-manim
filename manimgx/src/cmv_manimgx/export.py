@@ -9,10 +9,11 @@ player, every frame as H.264.
     form="video"   the video form
     form="auto"    both, and the smaller is kept
 
-A scene with interactive objects (`interactive`) is exported drawn unless the video form is
-asked for (a video can't be posed: its objects are only played). Each tagged object's records
-carry its id in their flags' top 16 bits from the feeder (a record the player never reads there),
-lifted out here into OWNERS (cmv.py) before anything is written. This patches ManimGX 0.1.1's
+A scene with interactive objects (`interactive`) or a marked view (`interactive_view`) is
+exported drawn unless the video form is asked for (a video can't be posed or turned: it only
+plays). Each tagged object's records carry its id in their flags' top 16 bits from the feeder (a
+record the player never reads there), lifted out here into OWNERS (cmv.py) before anything is
+written. This patches ManimGX 0.1.1's
 feeder at run time (`make_record`, as for bases): the published wheel can't be changed without a
 native rebuild. A values object's stops (`interactive(tracker, values=…)`) are rendered as its
 section ends (`Film.section` and `Film.close`, patched too): the section's last frame again per
@@ -46,7 +47,7 @@ from manimgx.rendering import feed
 from manimgx.rendering import film as film_module
 
 from . import cmv
-from .interactive import OBJECTS, STOPS, TAG, handle_at
+from .interactive import OBJECTS, STOPS, TAG, VIEW, handle_at
 from .live import LIVES, SLIDERS, settle
 from .live import header as live_header
 
@@ -821,6 +822,7 @@ def configure(settings: Settings) -> None:
     film_module._engine = Shim()
     OBJECTS.clear()
     STOPS.clear()
+    VIEW["marked"] = False
     SLIDERS.clear()
     LIVES.clear()
 
@@ -879,7 +881,7 @@ def export(
         said = notes(ex)
         if S.form in ("drawn", "auto"):
             forms["drawn"] = drawn_film(ex, kind.__name__, said)
-        if S.form == "video" or (S.form == "auto" and not OBJECTS):
+        if S.form == "video" or (S.form == "auto" and not (OBJECTS or VIEW["marked"])):
             t1 = time.perf_counter()
             tracks = [{"width": S.width, "height": S.height, "alpha": False}]
             forms["video"] = film(

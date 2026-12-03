@@ -1,10 +1,18 @@
-"""interactive(): what it writes into the objects' note."""
+"""interactive(): what it writes into the objects' note; interactive_view(): a film kept drawn."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import manimgx as m
 import pytest
 
 from cmv_manimgx import interactive
 from cmv_manimgx.interactive import ALONG, OBJECTS, STOPS, TAG
+
+SRC = Path(__file__).resolve().parents[1] / "src"
 
 
 @pytest.fixture(autouse=True)
@@ -63,3 +71,25 @@ def test_a_value_dragged_between_stops():
 def test_a_target_needs_its_tolerance():
     with pytest.raises(ValueError, match="tolerance"):
         interactive(m.Dot(), target=m.ORIGIN)
+
+
+def test_a_marked_view_keeps_the_film_drawn(tmp_path):
+    (tmp_path / "scene.py").write_text(
+        "from manimgx import *\n"
+        "from cmv_manimgx import interactive_view\n"
+        "class Turn(ThreeDScene):\n"
+        "    def construct(self):\n"
+        "        interactive_view()\n"
+        "        self.set_camera_orientation(phi=60 * DEGREES, theta=-45 * DEGREES)\n"
+        "        self.play(Create(Cube()), run_time=0.5)\n"
+    )
+    run = subprocess.run(
+        [sys.executable, "-m", "cmv_manimgx", "export", "scene.py", "-o", "film.cmv",
+         "--width", "320", "--height", "180", "--fps", "10", "--json"],
+        cwd=tmp_path, env=dict(os.environ, PYTHONPATH=str(SRC)), capture_output=True, text=True,
+        check=False,
+    )  # fmt: skip
+    assert run.returncode == 0, run.stderr
+    summary = json.loads(run.stdout.splitlines()[-1])
+    # auto made the drawn form only: no video to compare it with
+    assert summary["form"] == "drawn" and "video_MB" not in summary

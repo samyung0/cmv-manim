@@ -11,6 +11,9 @@ A film takes one of two forms, and by default the exporter makes both and keeps 
 - **video**: every frame as H.264. It is usually smaller for particles and surfaces that change
   shape every frame.
 
+A film with interactive objects, live objects or a marked view (`interactive_view()`) is always
+exported drawn, since a video can only play.
+
 ## Install
 
 Python 3.13 or newer (ManimGX needs it), and `ffmpeg` on your `PATH` (for the video form):
@@ -143,6 +146,21 @@ class Target(Scene):
 width = ValueTracker(2)
 box = always_redraw(lambda: Rectangle(width=width.get_value(), height=1))
 interactive(width, values=[1, 2, 3, 4], handle=lambda: box.get_right(), label="Drag the edge")
+```
+
+A drawn film's 3D view can always be orbited and zoomed, but `--form auto` keeps the smaller form,
+and 3D scenes are often smaller as video, which can't be turned. `interactive_view()` marks the
+scene's view as one its viewer is meant to turn: the film is then exported drawn, as a film with
+interactive objects is. It is opt-in; an unmarked film's form stays the smaller.
+
+```python
+from cmv_manimgx import interactive_view
+
+class Orbit(ThreeDScene):
+    def construct(self):
+        interactive_view()
+        self.set_camera_orientation(phi=60 * DEGREES, theta=-45 * DEGREES)
+        self.play(Create(Torus()))
 ```
 
 ## Live objects
