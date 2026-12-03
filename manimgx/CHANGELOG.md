@@ -16,7 +16,7 @@
 
 - `interactive_view()`: marks a scene's view as one its viewer is meant to turn (orbit and zoom a
   3D view), so `--form auto` keeps the film drawn, as it does a film with interactive objects.
-  Opt-in: an unmarked film's form stays the smaller.
+  Opt-in: an unmarked film's form stays the smaller. ManimGX scenes only, as `interactive()`.
 - `cmv-manimgx preview scene.py [Scene]` (or `preview film.cmv`): a local page that plays the film
   in Capy's own player (a build of Capy Notebook's, in `preview/`), exported again on each save
   of the scene or a module beside it that it imports, keeping its time and slide; an export's

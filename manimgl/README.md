@@ -96,8 +96,8 @@ Not drawn yet (the video form has them all):
 
 ## Not supported yet
 
-`interactive()` objects and `live()` sliders are cmv-manimgx's (ManimGX scenes only); they do
-nothing for a ManimGL scene yet.
+`interactive()` objects, `interactive_view()` and `live()` sliders are cmv-manimgx's (ManimGX
+scenes only); they do nothing for a ManimGL scene yet.
 
 ## Fidelity
 

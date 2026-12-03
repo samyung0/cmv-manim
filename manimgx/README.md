@@ -11,8 +11,9 @@ A film takes one of two forms, and by default the exporter makes both and keeps 
 - **video**: every frame as H.264. It is usually smaller for particles and surfaces that change
   shape every frame.
 
-A film with interactive objects, live objects or a marked view (`interactive_view()`) is always
-exported drawn, since a video can only play.
+Under the default `--form auto`, a film with interactive objects, live objects or a marked view
+(`interactive_view()`) is exported drawn only, since a video can only play; `--form video` still
+makes it a video.
 
 ## Install
 
