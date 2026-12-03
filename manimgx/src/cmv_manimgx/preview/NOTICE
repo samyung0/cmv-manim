@@ -1,6 +1,6 @@
 Capy Notebook's film player, built as a standalone page.
 
-Built from Capy Notebook commit 25c6764909e1f5cd6f82a734cce9f9fd36ecf5a4
+Built from Capy Notebook commit b5d5e0d98c27a65adabdca5c2d5cbb991da763f2
 by bench/manim/scripts/preview/vite.config.ts: src/features/films (FilmView,
 FilmPlayer, the film worker), the UI components they use, React and the
 Tailwind CSS they need. Capy Notebook is the source; cmv-manim releases this
